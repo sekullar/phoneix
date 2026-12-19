@@ -62,6 +62,7 @@
         <receiver android:name=".ReplyTestReceiver" android:exported="false" />
         <receiver android:name=".DebugShot" android:exported="true" />
         <activity android:name=".AppsActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".BridgeAppsActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".ModeActivity" android:exported="false" android:launchMode="singleTop" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize" />
         <service android:name=".NotificationService" android:exported="true"
             android:label="Phoneix"

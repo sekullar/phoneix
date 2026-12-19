@@ -80,7 +80,14 @@ object Bridge {
         return o.keys().asSequence().filter { o.optJSONObject(it)?.optBoolean("allowed") == true }.map { it to o.getJSONObject(it).optString("name", it) }.toList()
     }
 
+    fun deniedList(ctx: Context): List<Pair<String, String>> {
+        val o = loadRecords(ctx)
+        return o.keys().asSequence().filter { o.optJSONObject(it)?.optBoolean("allowed", false) == false }.map { it to o.getJSONObject(it).optString("name", it) }.toList()
+    }
+
     fun revoke(ctx: Context, app: String) { val o = loadRecords(ctx); o.remove(app); saveRecords(ctx, o) }
+
+    fun forget(ctx: Context, app: String) = revoke(ctx, app)
 
     // ---------------------------------------------------------------- paket doğrulama
 

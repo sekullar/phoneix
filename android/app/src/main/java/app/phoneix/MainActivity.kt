@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var unpair: Button
     private lateinit var access: Button
     private lateinit var apps: Button
+    private lateinit var bridgeSub: TextView
     private lateinit var battery: Button
     private var askedAccess = false
     private var askedBattery = false
@@ -209,6 +210,20 @@ class MainActivity : Activity() {
             if (on && !Photos.granted(this)) requestPermissions(Photos.perms(), 10)
         }
         group("Bağlantı")
+        val bridgeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            background = Ui.round(this@MainActivity, Ui.GLASS, 14, Ui.LINE)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener { startActivity(Intent(this@MainActivity, BridgeAppsActivity::class.java)) }
+            Ui.pressable(this)
+        }
+        val bridgeTx = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        bridgeTx.addView(TextView(this).apply { text = "Uygulama köprüsü"; textSize = 15f; setTextColor(Ui.INK) })
+        bridgeSub = TextView(this).apply { textSize = 12f; setTextColor(Ui.DIM) }
+        bridgeTx.addView(bridgeSub)
+        bridgeRow.addView(bridgeTx, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        bridgeRow.addView(TextView(this).apply { text = "›"; textSize = 20f; setTextColor(Ui.DIM) })
+        prefs.addView(bridgeRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         rePair = btn(prefs, "Yeniden eşleştir (QR)") { scanQr() }
         unpair = btn(prefs, "Eşleştirmeyi kaldır") {
             AlertDialog.Builder(this).setTitle("Eşleştirmeyi kaldır").setMessage("Bilgisayarla bağlantı kesilir. Tekrar eşleşmek için QR gerekir.")
@@ -243,6 +258,8 @@ class MainActivity : Activity() {
         unpair.visibility = if (paired) View.VISIBLE else View.GONE
         apps.isEnabled = paired
         apps.text = "Aktarılacak uygulamalar · ${store.apps.size} seçili"
+        val bridgeCount = Bridge.allowedList(this).size
+        bridgeSub.text = if (bridgeCount == 0) "Hiçbiri" else "$bridgeCount uygulama izinli"
         checkPc()
     }
 
