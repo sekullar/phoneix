@@ -25,6 +25,7 @@ It also works with [Dynamic Bar](https://github.com/sekullar/dynamic-bar-for-win
 - **System monitor mode** – the phone becomes a landscape second screen showing CPU, GPU, RAM, VRAM, temperatures and network speed from the PC.
 - **Deck mode** – a button pad on the phone. Buttons are defined on the PC and can open URLs or apps (Start Menu picker, with icons), send key combos, control media, lock the PC, start mirroring, trigger Dynamic Bar, or (opt-in) run commands.
 - **Photos** – browse the phone gallery on the PC and save originals (off by default; enable in the phone app's settings).
+- **App bridge** – other apps (e.g. Viola) use Phoneix as their phone-to-PC transport: no QR, IP or firewall setup of their own; the phone asks once whether the app may talk to its PC counterpart. See [BRIDGE.md](BRIDGE.md).
 - **Phone app updates** – when the desktop app ships a newer APK, Phoneix installs it on the phone over wireless debugging.
 - **Themes** – light-blue animated theme on both apps; the phone also has a dark mode (Settings → Theme: Dark / Light / System).
 
@@ -43,7 +44,7 @@ It also works with [Dynamic Bar](https://github.com/sekullar/dynamic-bar-for-win
 
 ## Install (no building needed)
 
-1. **Phone:** download [`releases/Phoneix-0.4.1.apk`](releases/Phoneix-0.4.1.apk) on your phone and open it (Android will ask you to allow installing from your browser).
+1. **Phone:** download [`releases/Phoneix-0.5.0.apk`](releases/Phoneix-0.5.0.apk) on your phone and open it (Android will ask you to allow installing from your browser).
 2. **PC:** install [Node.js](https://nodejs.org), then run:
 
    ```powershell
@@ -56,6 +57,8 @@ It also works with [Dynamic Bar](https://github.com/sekullar/dynamic-bar-for-win
 4. Optional, lets Phoneix turn wireless debugging on by itself for mirroring (run once with the phone connected by USB): `adb shell pm grant app.phoneix android.permission.WRITE_SECURE_SETTINGS`
 
 The APK is signed with a debug key: fine for personal use, not a Play Store build.
+
+> **Upgrading from 0.4.x:** 0.5.0 is signed with a new debug key, so Android will not update an older install in place. Uninstall the old Phoneix app on the phone once, install 0.5.0 and pair again. Later versions update normally.
 
 ## Build the Android app yourself
 

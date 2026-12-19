@@ -68,13 +68,15 @@ function sync() {
   } else if (!want && server) { const s = server; server = null; port = 0; try { s.close(); } catch {} ctx.changed && ctx.changed(); }
 }
 
-function ips() { // özel ağ adresleri (192.168.x.x, 10.x, 172.16-31.x); sanal bağdaştırıcılar sona
+function ips() { // özel ağ adresleri (192.168.x.x, 10.x, 172.16-31.x); sanal bağdaştırıcılar sona, Tailscale (100.64.0.0/10) en sona
   const out = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) {
-    if (a.family !== 'IPv4' || a.internal || !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) continue;
-    out.push({ ip: a.address, virt: /vEthernet|VirtualBox|VMware|WSL|Hyper-V|Docker|Loopback/i.test(name) });
+    if (a.family !== 'IPv4' || a.internal) continue;
+    const tailscale = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address);
+    if (!tailscale && !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) continue;
+    out.push({ ip: a.address, rank: tailscale ? 2 : /vEthernet|VirtualBox|VMware|WSL|Hyper-V|Docker|Loopback/i.test(name) ? 1 : 0 });
   }
-  return out.sort((a, b) => a.virt - b.virt).map((x) => x.ip);
+  return out.sort((a, b) => a.rank - b.rank).map((x) => x.ip); // evde yerel ağ önce denenir; dışarıdayken Tailscale adresine düşer
 }
 
 // Yeni eşleştirme: yeni anahtar bekleyen olarak tutulur, telefon ilk mesajı gönderince kalıcı olur (eski eşleştirme o ana kadar geçerli)

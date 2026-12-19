@@ -75,3 +75,6 @@ Off by default: the phone answers `error: "off"` unless "Show photos on PC" is e
 
 New `cmds`: `{type:"mode",mode:"monitor|deck"}` (opens the mode on the phone; Android may block background launches, so a tappable notification is posted too), `{type:"adbwifi",on}`, `{type:"keepalive",on}`.
 Local API: `POST /mode {mode}`, `GET /status` also returns `adbports`.
+
+## App bridge
+Other apps can use this channel through the App Bridge (`app` / `appperm` messages and `/bridge/*` local API). See [BRIDGE.md](BRIDGE.md).

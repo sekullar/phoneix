@@ -53,6 +53,7 @@ class NotificationService : NotificationListenerService() {
             val (level, plugged) = batteryInfo()
             val poll = JSONObject().put("type", "poll").put("battery", level).put("charging", plugged).put("secure", KeepAlive.canWriteSecure(this)).put("adbwifi", KeepAlive.adbWifiEnabled(this)).put("ip", localIp()).put("ver", appVersion())
             if (KeepAlive.adbWifiEnabled(this)) poll.put("adbports", org.json.JSONArray(KeepAlive.adbPorts(this)))
+            Bridge.decorate(this, poll) // uygulama köprüsü: sürüm ve izinli uygulamalar
             val r = Link.send(key, store.hosts, store.port, poll, 40000)
             if (!r.ok) {
                 fails++
@@ -64,6 +65,7 @@ class NotificationService : NotificationListenerService() {
                 nap(if (now - failSince < 120_000) minOf(8000L, 2000L * fails) else 60000L); continue
             }
             fails = 0; failSince = 0L
+            Bridge.lastPollOk = System.currentTimeMillis()
             if (alerted) { alerted = false; pcNotice(true) }
             r.host?.let { store.remember(it); store.learn(listOf(it), r.reply?.optInt("p", store.port) ?: store.port, r.reply?.optJSONArray("h")) }
             val cmds =r.reply?.optJSONArray("cmds")
@@ -78,6 +80,7 @@ class NotificationService : NotificationListenerService() {
                     "mode" -> ModeActivity.open(this, c.optString("mode"))
                     "photolist", "photofull", "photosave" -> Photos.handle(this, key, store, c)
                     "link" ->Links.openPyramidPairing(this, c.optString("url"))
+                    "app", "appperm" -> Bridge.onCmd(this, key, store, c) // uygulama köprüsü (BRIDGE.md)
                     "adbwifi" -> {
                         val on = c.optBoolean("on", true)
                         KeepAlive.setAdbWifi(this, on)
@@ -99,6 +102,7 @@ class NotificationService : NotificationListenerService() {
                     }
                 }
             }
+            Bridge.flushAcks(this, key, store)
             val arr = r.reply?.optJSONArray("files") ?: continue
             for (i in 0 until arr.length()) {
                 val f = arr.getJSONObject(i)

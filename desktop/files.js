@@ -78,7 +78,7 @@ function wake() { const w = waiters; waiters = []; w.forEach((r) => r()); }
 
 // Telefon: "gönderecek bir şey var mı?" Varsa hemen, yoksa en çok POLL_HOLD ms bekleyip döner.
 async function onPoll(isGone) {
-  if (!pending().length && !ctx.cmds.pending()) await new Promise((res) => { const t = setTimeout(res, POLL_HOLD); waiters.push(() => { clearTimeout(t); res(); }); });
+  if (!pending().length && !ctx.cmds.pending() && !(ctx.bridgePending && ctx.bridgePending())) await new Promise((res) => { const t = setTimeout(res, POLL_HOLD); waiters.push(() => { clearTimeout(t); res(); }); });
   if (isGone && isGone()) return null;
   return { files: pending().slice(0, 20).map((f) => ({ id: f.id, name: f.name, size: f.size })), cmds: ctx.cmds.take() };
 }

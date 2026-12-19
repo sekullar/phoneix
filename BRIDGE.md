@@ -1,0 +1,62 @@
+# Phoneix App Bridge (v1)
+
+Phoneix, bilgisayar ve telefondaki **aynı uygulamanın iki yarısı** arasında (örn. PC'deki Viola ↔ telefondaki Viola) mesaj taşır.
+Taşıyıcı mevcut şifreli Phoneix kanalıdır (bkz. `PROTOCOL.md`); uygulamalar kendi anahtarını, QR'ını, IP'sini, güvenlik duvarı kuralını bilmez.
+Mesaj içeriği Phoneix için **opak metindir** (genelde JSON); Phoneix yorumlamaz.
+
+```
+PC uygulaması ──(127.0.0.1 yerel API)── Phoneix masaüstü ══(şifreli Phoneix kanalı)══ Phoneix Android ──(ContentProvider + yayın)── telefon uygulaması
+```
+
+## Kimlikler ve izin
+- Her uygulamanın bir **uygulama kimliği** (`app`) vardır: küçük harf, rakam, `-`, en çok 24 karakter (örn. `viola`).
+- **Telefonda izin:** bir uygulama ilk kez köprüyü kullanmak istediğinde Phoneix Android "`<ad>`, bilgisayarla Phoneix üzerinden konuşmak istiyor — İzin ver / Reddet" bildirimi gösterir (tek dokunuş). Karar `app` + **paket adı + imza özeti (SHA-256)** ile saklanır; sonraki çağrılar aynı pakettenmiş gibi doğrulanır. Phoneix Ayarlar'da izinli uygulamalar listelenir ve kaldırılabilir.
+- **Bilgisayarda:** yerel API zaten token ile korunur (mevcut `Authorization: Bearer <token>`, dosya `~/.dynbar-ecosystem/phoneix.json`).
+
+## Sınırlar
+Tek mesaj (`data`) en çok **512 KB** (UTF-8 metin). Köprü bunu 40 KB'lık parçalara bölüp taşır. Teslim edilemeyen mesaj 2 dakika sonra düşer. İstek yanıtı için en çok 30 sn beklenir.
+
+---
+
+## 1) Masaüstü yerel API (PC uygulamaları için)
+Taban: `http://127.0.0.1:<port>` (port ve token `phoneix.json` içinde). Hepsi `Authorization: Bearer <token>`. Yanıtlar JSON, her zaman `ok` alanı vardır.
+
+| İstek | Gövde | Yanıt |
+|---|---|---|
+| `GET /bridge/status` | — | `{ok, phone:{paired, online, bridge:bool}, apps:{<app>:{allowed:true\|false\|null}}}` — `bridge`: telefondaki Phoneix köprüyü destekliyor; `allowed`: telefonda izin durumu (`null`: henüz sorulmadı/bekliyor) |
+| `POST /bridge/register` | `{app, name}` | `{ok, allowed, phoneBridge}` — uygulamayı kaydeder; telefonda izin kararı yoksa telefona izin isteği yollar (bildirim). İdempotent. `phoneBridge:false` ise eski telefon uygulaması: köprü kullanılamaz |
+| `POST /bridge/request` | `{app, data, timeoutMs?}` | Telefondaki uygulamaya mesaj yollar ve **yanıtını bekler**: `{ok:true, data}` ya da `{ok:false, error}` (`error`: `offline`, `denied`, `pending`, `timeout`, `nobridge`, `toolarge`) |
+| `POST /bridge/send` | `{app, data}` | Yanıt beklemeden yollar (en çok 2 dk sıraya alınır): `{ok, id}` |
+| `GET /bridge/poll?app=<app>&wait=<ms≤25000>` | — | Uzun yoklama: telefondaki uygulamadan gelen mesajlar: `{ok, msgs:[{id, data, reply:bool}]}`; `reply:true` ise telefon yanıt bekliyor, PC uygulaması `/bridge/reply` ile cevap verir. Mesaj bir kez teslim edilir |
+| `POST /bridge/reply` | `{id, data}` | Telefondan gelen bir isteğe yanıt: `{ok}` |
+
+Bir uygulama `poll` etmeden önce `register` etmiş olmalıdır. Kayıt, Phoneix yeniden başlayınca silinir (uygulama `register`'ı tekrarlar).
+
+## 2) Kanal (Phoneix masaüstü ↔ Phoneix Android)
+Hepsi mevcut şifreli `POST /phoneix/v1` içinde (bkz. `PROTOCOL.md`). Yeni alanlar/mesajlar:
+
+- Telefonun `poll` mesajına: `bridge: 1` (köprü sürümü) ve `apps: [<izinli uygulama kimlikleri>]`.
+- **PC → telefon:** `poll` yanıtındaki `cmds` içine yeni komut: `{type:"app", app, id, kind:"req"|"send"|"rep", ref?, seq, last, data}`; `data` base64 parça (ham ≤ 40 KB), `seq` 0'dan, `last` son parça. `kind:"rep"` bir telefon isteğine yanıttır (`ref` = telefonun istek kimliği).
+  Sıradan komutlar 30 sn sonra düşer; **`app` komutları köprünün kendi kuyruğunda tutulur**: telefon `kind:"ack"` yollayana kadar her `poll`'da yeniden verilir (en çok 2 dk), sonra düşer.
+- İzin isteği: `{type:"appperm", app, name}` (PC → telefon). Telefon kararı `{type:"appperm", app, allowed:bool}` mesajıyla yollar (ve `poll`'daki `apps` listesi güncellenir).
+- **Telefon → PC:** `{type:"app", app, id, kind:"req"|"send"|"rep"|"ack", ref?, ids?, seq, last, data}`. `kind:"ack"`: `app` ve (yeni, rastgele) `id` taşır; `ids` = alınıp **tamamlanan tam mesajların** kimlikleri (PC'nin yolladığı `id`ler; parça değil). PC, onaylanan mesajı kuyruğundan siler. Telefon aynı kimliği iki kez görürse (onay kaybolmuştu) yeniden onaylar ama uygulamaya ikinci kez teslim etmez. Yanıt (200) `{ok:true}`.
+- **İzin iptali:** telefonun `poll` mesajındaki `apps` listesinde daha önce izinli olan bir uygulama yoksa PC onu iptal edilmiş sayar (bekleyen istekleri `denied` ile bitirir).
+- PC, telefonu son `poll`'dan itibaren 120 sn içinde çevrimiçi sayar.
+- Telefon, parçaları sırayla gönderir; PC parçaları birleştirir (en çok 512 KB, aşarsa `{ok:false,error:"toolarge"}`).
+
+## 3) Android (telefon uygulamaları için)
+**Phoneix → uygulama (teslim):** Phoneix, mesajı kayıtlı uygulamaya **açık yayınla** teslim eder: eylem `app.phoneix.BRIDGE`, paket = uygulamanın paketi, bileşen = uygulamanın `register` sırasında bildirdiği alıcı sınıfı. Ekstralar: `app`, `id`, `kind` (`req`|`send`), `data` (String). Uygulama `req` mesajına `reply` ile yanıt verir.
+**Uygulama → Phoneix:** `ContentProvider` yetkisi `app.phoneix.bridge` (dışa açık). `contentResolver.call(Uri.parse("content://app.phoneix.bridge"), method, arg, extras)`:
+
+| method | extras | sonuç Bundle |
+|---|---|---|
+| `status` | `app` | `ok`, `installed:true`, `allowed:bool\|null`, `pcOnline:bool`, `bridge:1` |
+| `register` | `app`, `name`, `receiver` (uygulamanın kendi paketindeki alıcı sınıf adı) | `ok`, `allowed` (`null`: izin bekleniyor; Phoneix bildirimi gösterir) |
+| `request` | `app`, `data`, `timeoutMs` | bloklar; `ok`, `data` ya da `error` (`denied`, `pcoffline`, `timeout`, `toolarge`) |
+| `send` | `app`, `data` | `ok`, `id` |
+| `reply` | `app`, `id`, `data` | `ok` |
+
+Phoneix, çağıranın paketini ve imzasını `Binder.getCallingUid()` ile doğrular; kayıtlı `app` kimliği başka bir pakete/imzaya aitse `ok:false,error:"denied"` döner. Telefon uygulaması `status` ile köprünün varlığını (`installed`) anlar; Phoneix yoksa ya da eskiyse çağrı başarısız olur ve uygulama kendi yedeğine (örn. Viola'da QR/LAN) düşer. `<queries>` ile `app.phoneix` görünürlüğü bildirilmelidir.
+
+## 4) Sürüm
+`bridge: 1`. Phoneix masaüstü 0.5.0, Android 0.5.0 ile birlikte gelir. Eski telefon uygulaması `bridge` alanını göndermez → `phoneBridge:false`.

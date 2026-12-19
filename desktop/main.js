@@ -4,6 +4,7 @@ const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, safeStorage, Notif
 const path = require('path'), fs = require('fs'), os = require('os');
 const server = require('./server');
 const files = require('./files');
+const bridge = require('./bridge');
 const remote = require('./remote');
 const mirror = require('./mirror');
 const stats = require('./stats');
@@ -28,7 +29,8 @@ function refreshPcBat() {
     });
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit(); // ikinci kopya hiçbir şey başlatmaz (keşif dosyasını da bozmaz)
 const alive = (w) => w && !w.isDestroyed();
 let win = null, tray = null, quitting = false, activity = [];
 
@@ -53,6 +55,7 @@ function log(...a) {
 function note(kind, text) { activity = [{ t: Date.now(), kind, text: String(text).slice(0, 120) }, ...activity].slice(0, 30); push(); }
 
 // ---------- Dynamic Bar bağlantısı: ~/.dynbar-ecosystem/dynamic-bar.json ----------
+const recentNotifs = []; // Sentinel Hub'ın gösterdiği son bildirimler (yalnızca bellekte)
 function dynbarLink() {
   try {
     const l = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.dynbar-ecosystem', 'dynamic-bar.json'), 'utf8'));
@@ -88,6 +91,7 @@ async function onMessage(m, first, gone) {
   store.lastMsg = Date.now();
   // Telefondaki monitör / deck modu: sık gelen istekler arayüzü yeniden çizdirmez
   if (m.type === 'ping') return pcBat ? { ok: true, bat: pcBat } : { ok: true };
+  if (m.type === 'app' || m.type === 'appperm') return bridge.onPhoneMessage(m);
   if (m.type === 'otp') { // SMS doğrulama kodu: panoya kopyalanır, kod günlüğe yazılmaz
     const code = typeof m.code === 'string' && /^\d{4,8}$/.test(m.code) ? m.code : '';
     if (code) { lastClip = code; clipboard.writeText(code); note('otp', 'Doğrulama kodu panoya kopyalandı'); forward({ title: 'Doğrulama kodu', text: code + ' · panoya kopyalandı', icon: '🔑', ttl: 6 }); }
@@ -123,11 +127,16 @@ async function onMessage(m, first, gone) {
   } else if (m.type === 'poll') {
     // Uzun yoklama 25 sn tutulur; 90 sn'den uzun sessizlikten sonra gelen ilk yoklama = telefon (yeniden) bağlandı
     setPorts(m.adbports);
+    bridge.onPollFromPhone(m);
     phone.ver = apkupdate.VER.test(String(m.ver || '')) ? m.ver : ''; // 0.3.0 ve öncesi uygulama sürüm bildirmez
     setTimeout(() => autoUpdateApk(), 3000); // yoklama yanıtını geciktirmesin
     if (Date.now() - phone.t > 90000) { note('online', 'Telefon bağlandı'); forward({ title: 'Telefon bağlandı', text: store.name || 'Telefon', ttl: 3 }); }
     if (Number.isInteger(m.battery) && m.battery >= 0 && m.battery <= 100) { phone = { ...phone, battery: m.battery, charging: !!m.charging, secure: m.secure === true, adbwifi: m.adbwifi === true, ip: typeof m.ip === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(m.ip) ? m.ip : phone.ip, t: Date.now() }; batteryWatch(); }
-    return files.onPoll(gone);
+    return files.onPoll(gone).then((reply) => {
+      if (!reply) return null;
+      reply.cmds = [...(reply.cmds || []), ...bridge.takeForPoll()];
+      return reply;
+    });
   } else if (m.type === 'adbport') {
     setPorts(m.ports); phone.adbwifi = true; // telefon kablosuz hata ayıklamayı açıp portunu buldu
   } else if (m.type === 'get') {
@@ -139,6 +148,7 @@ async function onMessage(m, first, gone) {
     const app = str(m.app, 40) || 'Telefon';
     note('notif', app + (m.title && m.title !== app ? ': ' + str(m.title, 50) : ''));
     const n = { title: str(m.title, 80) || app, text: str(m.text, 200), app, mood: 'phone' }; // Dynamic Bar'da maskot telefona bakar (eski sürümler bu değeri yok sayar)
+    recentNotifs.unshift({ app, title: n.title, text: n.text, t: Date.now() }); if (recentNotifs.length > 20) recentNotifs.length = 20;
     const rid = typeof m.reply === 'string' && /^[0-9a-f]{6,32}$/.test(m.reply) ? m.reply : '';
     if (rid && apiPort) { // yanıtlanabilir: adada "Yanıtla" düğmesi çıkar
       replies.set(rid, { id: rid, app, title: n.title, text: n.text }); if (replies.size > 40) replies.delete(replies.keys().next().value);
@@ -474,7 +484,22 @@ function startApi() {
     }
     const a = Buffer.from(String(req.headers.authorization || '')), b = Buffer.from('Bearer ' + apiToken);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return out(401, { ok: false, error: 'unauthorized' });
-    if (req.method === 'GET' && req.url === '/status') return out(200, { ok: true, paired: !!store.key, phone: store.name, battery: phone.t ? phone.battery : null, charging: phone.charging, secure: phone.secure, adbwifi: phone.adbwifi, adbports: phone.ports || [], ip: phone.ip || server.status().lastIp, seenAgo: store.lastMsg ? Date.now() - store.lastMsg : null, ringing });
+    if (req.url.startsWith('/bridge/')) {
+      const chunks = [];
+      let total = 0;
+      let tooLarge = false;
+      req.on('data', (chunk) => { if (!tooLarge) { total += chunk.length; if (total > 1024 * 1024) tooLarge = true; else chunks.push(chunk); } });
+      req.on('end', async () => {
+        if (tooLarge) return out(413, { ok: false, error: 'toolarge' });
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let body = {};
+        if (raw) { try { body = JSON.parse(raw); } catch { return out(400, { ok: false, error: 'bad json' }); } }
+        const result = await bridge.route(req.method, req.url, body);
+        out(result.status, result.json);
+      });
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/status') return out(200, { ok: true, paired: !!store.key, phone: store.name, battery: phone.t ? phone.battery : null, charging: phone.charging, secure: phone.secure, adbwifi: phone.adbwifi, adbports: phone.ports || [], ip: phone.ip || server.status().lastIp, seenAgo: store.lastMsg ? Date.now() - store.lastMsg : null, ringing, notifs: recentNotifs.slice(0, 10) });
     if (req.method === 'POST' && req.url === '/ring') {
       let body = ''; req.on('data', (d) => { body += d; if (body.length > 1e4) req.destroy(); });
       req.on('end', () => { let j = {}; try { j = JSON.parse(body || '{}'); } catch {} if (!store.key) return out(409, { ok: false, error: 'Telefon eşleşmemiş' }); ipcMain.emit('ring', null, j.on !== false); out(200, { ok: true }); });
@@ -524,6 +549,7 @@ ipcMain.handle('apk:info', () => {
 ipcMain.on('apk:open', () => shell.openExternal(APK_URL));
 ipcMain.on('cancel', () => { server.cancelPair(); push(); });
 ipcMain.on('unpair', () => { store.key = ''; store.name = ''; store.lastMsg = 0; save(); server.sync(); files.reset(); remote.clear(); phone = { battery: -1, charging: false, t: 0, low: false }; syncLink(); note('unpair', 'Eşleştirme kaldırıldı'); });
+ipcMain.on('unpair', () => bridge.reset());
 ipcMain.handle('test', async () => {
   const via = await forward({ title: 'Phoneix', text: 'Bilgisayardan test bildirimi' });
   note('test', via === 'bar' ? 'Test bildirimi Dynamic Bar\'a gitti' : 'Dynamic Bar yok, Windows bildirimi gösterildi');
@@ -566,9 +592,12 @@ app.on('second-instance', showWindow);
 app.on('window-all-closed', (e) => e.preventDefault());
 app.on('will-quit', () => { callui.destroy(); mirror.stop(); stats.stop(); deck.stop(); server.destroy(); removeLink(); try { api.close(); } catch {} });
 app.whenReady().then(() => {
+  if (!gotLock) return;
   load();
+  bridge.setPhoneState(!!store.key);
   refreshPcBat(); setInterval(refreshPcBat, 60000);
   remote.onWake(files.wake);
+  bridge.onWake(files.wake);
   remote.onTake((c) => log('komut telefona gitti:', c.map((x) => x.type + (x.action ? ':' + x.action : '')).join(',')));
   deck.init({
     iconOf: async (p) => { // uygulama simgesi (önbellekli, 64x64 PNG data URL)
@@ -582,7 +611,7 @@ app.whenReady().then(() => {
     mirrorToggle: () => { mirror.status().then((s) => (s.running ? stopMirror() : startMirror())); }
   });
   mirror.init({ userData: () => app.getPath('userData'), phoneIp: () => phone.ip || server.status().lastIp, phoneName: () => store.name, layout: (sz) => { if (sz && (!store.mirrorSize || store.mirrorSize.w !== sz.w || store.mirrorSize.h !== sz.h)) { store.mirrorSize = sz; save(); } return frame.layout(sz); }, up: (t) => frame.attach(t), down: (final) => { if (final) frame.close(); else frame.detach('reconnecting'); }, cmd: (c) => remote.push(c), caps: () => ({ secure: phone.secure && Date.now() - phone.t < 120000, ports: phone.adbwifi && Date.now() - (phone.portsT || 0) < 120000 ? phone.ports || [] : [] }), changed: push });
-  files.init({ cmds: remote, getDir: saveDir, changed: push, arrived: (name, size) => { note('file-in', 'Dosya geldi: ' + name); forward({ title: 'Telefondan dosya', text: name, icon: '📥' }); } });
+  files.init({ cmds: remote, bridgePending: bridge.pending, getDir: saveDir, changed: push, arrived: (name, size) => { note('file-in', 'Dosya geldi: ' + name); forward({ title: 'Telefondan dosya', text: name, icon: '📥' }); } });
   startApi();
   server.init({ getKey: () => unseal(store.key), setKey: (k) => { store.key = seal(k); save(); push(); syncLink(); }, onMessage, log, changed: push });
   callui.init({ onAction: (a) => { if (a === 'reject') call.rejected = true; remote.push({ type: 'call', action: a }); } });
