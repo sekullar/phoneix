@@ -1,6 +1,6 @@
 # Phoneix
 
-**Your phone, on your PC.** Phoneix links an Android phone to a Windows PC over your local network:
+**Your phone, on your PC.** Phoneix links an Android phone to a Windows PC over your local network (or, optionally, Tailscale):
 notifications, clipboard, files, calls, screen mirroring, a system-monitor "second screen" and a stream-deck-style button pad.
 
 > 🇹🇷 **Türkçe kullanım kılavuzu:** [USER_MANUAL.tr.md](USER_MANUAL.tr.md)
@@ -25,6 +25,7 @@ It also works with [Dynamic Bar](https://github.com/sekullar/dynamic-bar-for-win
 - **System monitor mode** – the phone becomes a landscape second screen showing CPU, GPU, RAM, VRAM, temperatures and network speed from the PC.
 - **Deck mode** – a button pad on the phone. Buttons are defined on the PC and can open URLs or apps (Start Menu picker, with icons), send key combos, control media, lock the PC, start mirroring, trigger Dynamic Bar, or (opt-in) run commands.
 - **Photos** – browse the phone gallery on the PC and save originals (off by default; enable in the phone app's settings).
+- **Remote access** – over [Tailscale](https://tailscale.com), from another network or mobile data, with the same features. Off by default; only devices of your own Tailscale account can connect (see [PROTOCOL.md](PROTOCOL.md#remote-access-tailscale-06)). A mobile data policy (smart / unlimited / Wi-Fi only, daily limit, asks before big files) keeps the phone's data in check; remote screen mirroring needs a one-tap approval on the phone.
 - **App bridge** – other apps (e.g. Viola) use Phoneix as their phone-to-PC transport: no QR, IP or firewall setup of their own; the phone asks once whether the app may talk to its PC counterpart. See [BRIDGE.md](BRIDGE.md).
 - **Phone app updates** – when the desktop app ships a newer APK, Phoneix installs it on the phone over wireless debugging.
 - **Themes** – light-blue animated theme on both apps; the phone also has a dark mode (Settings → Theme: Dark / Light / System).

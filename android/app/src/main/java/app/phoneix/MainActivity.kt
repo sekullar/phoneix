@@ -196,6 +196,49 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
         }
         prefs.addView(themeRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(4) })
+        group("Bağlantı")
+        // yerel ağda mı uzaktan (Tailscale) mı bağlanılsın: Otomatik ağa göre seçer; öbürleri hata ayıklama ve özel durumlar için
+        val routeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(HostPlan.AUTO to "Otomatik", HostPlan.LAN_ONLY to "Yalnız yerel", HostPlan.REMOTE_ONLY to "Yalnız uzak").forEach { (id, label) ->
+            val on = store.route == id
+            routeRow.addView(TextView(this).apply {
+                text = label; textSize = 14f; gravity = Gravity.CENTER; isClickable = true
+                setTextColor(if (on) Color.WHITE else Ui.INK); setPadding(0, dp(11), 0, dp(11))
+                background = if (on) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Ui.A1, Ui.A2)).apply { cornerRadius = Ui.dpf(this@MainActivity, 12f) }
+                else Ui.round(this@MainActivity, Ui.GLASS, 12, Ui.LINE)
+                setOnClickListener { if (store.route != id) { store.route = id; recreate() } }
+                Ui.pressable(this)
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        }
+        prefs.addView(routeRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(4) })
+        prefs.addView(TextView(this).apply {
+            text = "Otomatik: Wi‑Fi'de ya da hotspot'taysan yerel ağ, mobil veride Tailscale. Uzak bağlantı için bilgisayarda \"Uzaktan erişim\" açık olmalı."
+            textSize = 12f; setTextColor(Ui.DIM)
+        })
+        group("Mobil veri")
+        // yalnızca mobil veri üzerinden Tailscale kota sayılır; yerel ağ ve hotspot hiçbir zaman kısıtlanmaz. Bildirim, arama, pano ve deck her zaman çalışır
+        fun segmented(options: List<Pair<Int, String>>, current: Int, pick: (Int) -> Unit) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            options.forEach { (id, label) ->
+                val on = current == id
+                row.addView(TextView(this).apply {
+                    text = label; textSize = 14f; gravity = Gravity.CENTER; isClickable = true
+                    setTextColor(if (on) Color.WHITE else Ui.INK); setPadding(0, dp(11), 0, dp(11))
+                    background = if (on) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Ui.A1, Ui.A2)).apply { cornerRadius = Ui.dpf(this@MainActivity, 12f) }
+                    else Ui.round(this@MainActivity, Ui.GLASS, 12, Ui.LINE)
+                    setOnClickListener { if (current != id) { pick(id); recreate() } }
+                    Ui.pressable(this)
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+            }
+            prefs.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(4) })
+        }
+        segmented(listOf(DataPolicy.SMART to "Akıllı", DataPolicy.UNLIMITED to "Sınırsız", DataPolicy.WIFI_ONLY to "Yalnız Wi‑Fi"), store.dataMode) { store.dataMode = it }
+        segmented(listOf(100 to "100 MB", 300 to "300 MB", 1000 to "1 GB"), store.dataCapMb) { store.dataCapMb = it }
+        prefs.addView(TextView(this).apply {
+            text = "Akıllı: mobil veride 5 MB üstü dosya ve günlük sınırı aşan aktarımlar için sorar, monitör ve fotoğraf küçük resimleri hafifler; yurt dışında büyük aktarım yapılmaz. Bugün: " +
+                String.format("%.1f", DataBudget.usedToday(this@MainActivity) / 1048576.0) + " MB / ${store.dataCapMb} MB"
+            textSize = 12f; setTextColor(Ui.DIM)
+        })
         group("Bildirimler")
         apps = btn(prefs, "Aktarılacak uygulamalar") { startActivity(Intent(this, AppsActivity::class.java)) }
         opt("Metni gizle", "Bilgisayara yalnızca uygulama adı gider", store.hideText) { store.hideText = it }
@@ -275,7 +318,8 @@ class MainActivity : Activity() {
             val batText = bat?.let { " · 🔋 %" + it.optInt("level") + if (it.optBoolean("charging")) " şarjda" else "" } ?: ""
             ui {
                 pcOnline = on
-                pcState.text = if (on) "🟢 Açık ve ulaşılabilir$batText" else "🔴 Ulaşılamıyor (kapalı, uykuda ya da başka ağda)"
+                val way = when (r.via) { "tailscale" -> " · uzak (Tailscale) · ${r.rttMs} ms"; "lan" -> " · yerel ağ"; else -> "" }
+                pcState.text = if (on) "🟢 Açık ve ulaşılabilir$way$batText" else "🔴 Ulaşılamıyor (kapalı, uykuda ya da başka ağda)"
                 setPower(on)
             }
         }.start()
@@ -392,25 +436,28 @@ class MainActivity : Activity() {
         } catch (e: Exception) { refresh("Bu bir Phoneix kodu değil"); return }
         val name = d.optString("n", "Bilgisayar")
         val arr = d.optJSONArray("h")
-        val hosts = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }
+        val tsArr = d.optJSONArray("ts") // uzak erişim açıksa bilgisayar Tailscale adreslerini ve MagicDNS adını da bildirir
+        val hosts = ((if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }) +
+            (if (tsArr == null) emptyList() else (0 until tsArr.length()).map { tsArr.getString(it) })).distinct()
+        val dns = d.optString("dns")
         val key = d.optString("k")
         val port = d.optInt("p", 47810)
         val ok = hosts.isNotEmpty() && try { Base64.decode(key, Base64.DEFAULT).size == 32 } catch (e: Exception) { false }
         if (!ok) { refresh("Kod geçersiz"); return }
         AlertDialog.Builder(this).setTitle("Eşleştir")
             .setMessage("\"$name\" bilgisayarıyla eşleşilsin mi?\n\n${hosts.joinToString(", ")}")
-            .setPositiveButton("Eşleş") { _, _ -> pair(name, hosts, port, key) }
+            .setPositiveButton("Eşleş") { _, _ -> pair(name, hosts, port, key, dns) }
             .setNegativeButton("Vazgeç", null).show()
     }
 
-    private fun pair(name: String, hosts: List<String>, port: Int, key: String) {
+    private fun pair(name: String, hosts: List<String>, port: Int, key: String, dns: String = "") {
         refresh("Bağlanılıyor…")
         thread {
             val k = Base64.decode(key, Base64.DEFAULT)
             val r = Link.send(k, hosts, port, JSONObject().put("type", "hello").put("name", deviceName()))
             ui {
                 if (r.ok) {
-                    store.save(key, r.reply?.optString("name", name) ?: name, hosts, port)
+                    store.save(key, r.reply?.optString("name", name) ?: name, hosts, port, dns)
                     r.host?.let { store.remember(it) }
                     refresh(); setupNext()
                 } else refresh("Eşleşilemedi: ${r.error}\nTelefon ve bilgisayar aynı Wi-Fi'de mi? Windows güvenlik duvarı izin verdi mi?")

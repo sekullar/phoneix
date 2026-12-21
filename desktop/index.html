@@ -443,6 +443,13 @@
     <label class="sw" style="margin-top:14px"><div><div>Panoyu telefonla eşitle</div><div class="dim">Burada kopyaladığın telefonda da yapışır. Telefondan göndermek için Hızlı Ayarlar'daki "Panoyu gönder" karosu.</div></div><input type="checkbox" id="clip"></label>
   </section>
 
+  <section class="card" data-tab="settings" id="remCard">
+    <h2>Uzaktan erişim</h2>
+    <label class="sw"><div><div>Tailscale ile uzaktan bağlan</div><div class="dim">Telefon başka bir ağda ya da mobil veride olsa bile Phoneix aynı çalışır. Yalnızca kendi Tailscale hesabındaki cihazlar bağlanabilir ve telefon bir kez sabitlenir.</div></div><input type="checkbox" id="remote"></label>
+    <div class="dim" id="remInfo" style="margin-top:10px"></div>
+    <div class="btns" id="remBtns" hidden><button id="remUnpin">Sabitli telefonu sıfırla</button></div>
+  </section>
+
   <section class="card" data-tab="settings">
     <h2>Aramalar</h2>
     <label class="sw"><div><div>Dynamic Bar'da göster</div><div class="dim">Gelen arama adada Aç / Reddet düğmeleriyle görünür. Kapalıyken ya da Dynamic Bar yoksa Phoneix'in kendi küçük arama penceresi açılır. Rahatsız Etmeyin açıkken arama gösterilmez.</div></div><input type="checkbox" id="callbar"></label>
@@ -499,12 +506,17 @@
     $('pname').textContent = st.name || 'Telefon';
     const recent = st.lastMsg && Date.now() - st.lastMsg < 120000;
     $('pdot').className = 'dot' + (recent ? ' ok' : '');
-    $('sdot').className = 'dot' + (st.paired ? (recent ? ' ok' : ' warn') : ''); $('stxt').textContent = st.paired ? (st.name || 'Telefon') + (recent ? ' · bağlı' : ' · sessiz') : 'Eşleşmedi'; $('stxt').title = $('stxt').textContent;
+    $('sdot').className = 'dot' + (st.paired ? (recent ? ' ok' : ' warn') : ''); const rm = st.remote || {}, via = recent ? (rm.phoneVia === 'tailscale' ? ' · uzak' + (rm.rtt >= 0 ? ' ' + rm.rtt + ' ms' : '') : rm.phoneVia === 'lan' ? ' · yerel' : '') : ''; $('stxt').textContent = st.paired ? (st.name || 'Telefon') + (recent ? ' · bağlı' + via : ' · sessiz') : 'Eşleşmedi'; $('stxt').title = $('stxt').textContent;
     $('quickCard').hidden = !st.paired;
-    $('pseen').textContent = 'Son mesaj: ' + ago(st.lastMsg);
+    $('pseen').textContent = 'Son mesaj: ' + ago(st.lastMsg) + (recent && rm.phoneVia ? ' · ' + (rm.phoneVia === 'tailscale' ? 'uzak (Tailscale)' : 'yerel ağ') : '');
     $('ddot').className = 'dot ' + (st.dynbar ? 'ok' : 'warn');
     $('dtitle').textContent = st.dynbar ? 'Dynamic Bar bulundu' : 'Dynamic Bar çalışmıyor';
     $('dsub').textContent = st.dynbar ? 'Telefon bildirimleri adada görünür.' : 'Bildirimler yerine Windows bildirimi gösterilir.';
+    $('remote').checked = !!rm.on;
+    $('remInfo').textContent = !rm.installed ? 'Tailscale bu bilgisayarda bulunamadı.' : !rm.running ? 'Tailscale kapalı' + (rm.state ? ' (' + rm.state + ')' : '') + '. Açılınca uzaktan bağlantı çalışır.'
+      : 'Tailscale açık · ' + (rm.dns || (rm.ips && rm.ips[0]) || '') + (rm.on ? (rm.pinned ? ' · telefon sabitlendi' : ' · telefon henüz bağlanmadı') : '')
+        + (rm.on && rm.data ? ' · mobil veri bugün ' + (+rm.data.usedMb).toFixed(1) + ' / ' + rm.data.capMb + ' MB' + (rm.data.mode === 2 ? ' (yalnız Wi‑Fi)' : rm.data.mode === 1 ? ' (sınırsız)' : '') + (rm.data.roaming ? ' · yurt dışı' : '') : '');
+    $('remBtns').hidden = !(rm.on && rm.pinned);
     $('auto').checked = !!st.autostart; $('clip').checked = st.clipSync !== false; $('callbar').checked = st.callOnBar !== false; $('callring').checked = st.callRing !== false; $('callpause').checked = st.callPauseMedia !== false;
     $('ringsound').value = st.ringSound || 'app'; $('ringpick').hidden = st.ringSound !== 'file'; $('ringopts').style.display = st.callRing !== false ? '' : 'none';
     $('ringinfo').textContent = st.ringSound === 'file' ? (st.ringFile ? 'Seçili: ' + st.ringFile : 'Henüz dosya seçilmedi, Phoneix zili çalar.')
@@ -715,6 +727,8 @@
   window.addEventListener('keydown', (e) => { if ($('pview').hidden) return; if (e.key === 'Escape') closePhoto(); else if (e.key === 'ArrowLeft') $('pprev').click(); else if (e.key === 'ArrowRight') $('pnext').click(); });
   $('ring').onclick = () => { phoneix.ring(!(st && st.ringing)); };
   $('clip').onchange = (e) => phoneix.clipSync(e.target.checked);
+  $('remote').onchange = (e) => phoneix.remoteSet(e.target.checked);
+  $('remUnpin').onclick = () => phoneix.remoteUnpin();
   $('callbar').onchange = (e) => phoneix.callOpts({ onBar: e.target.checked });
   $('ringsound').onchange = (e) => phoneix.callOpts({ sound: e.target.value });
   $('ringpick').onclick = async () => { const r = await phoneix.ringPick(); if (r && r.error) $('ringinfo').textContent = r.error; };

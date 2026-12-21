@@ -60,3 +60,11 @@ Phoneix, çağıranın paketini ve imzasını `Binder.getCallingUid()` ile doğr
 
 ## 4) Sürüm
 `bridge: 1`. Phoneix masaüstü 0.5.0, Android 0.5.0 ile birlikte gelir. Eski telefon uygulaması `bridge` alanını göndermez → `phoneBridge:false`.
+
+## 5) Sürüm 2 (Phoneix 0.7): bağlantı bilgisi
+Sürüm 1 uygulamaları değişmeden çalışır; yeni alanlar yalnızca eklenir. Telefon `poll`'unda `bridge:1` kalır, ayrıca `bv:2` gelir.
+
+- **Masaüstü** `GET /bridge/status`: `bridgeVersion: 2` ve `link: { via, rttMs, metered }`. `via`: `lan` (yerel ağ ya da hotspot), `tailscale` (uzaktan) ya da `offline`; `rttMs`: ağ gecikmesi (-1: bilinmiyor); `metered`: bağlantı telefonun mobil verisinden sayılıyor (uygulama büyük gönderileri ertelemeyi düşünebilir).
+- `POST /bridge/send` isteğine `ttlMs` (1 sn - 10 dk, varsayılan 2 dk): teslim edilemeyen iletinin ömrü. Uzak bağlantı kopabileceği için uzun süreli iletiler bunu artırabilir.
+- `POST /bridge/request` `timeoutMs` sınırı yerel/hotspotta 30 sn, `tailscale` yolunda 90 sn (varsayılan 30 sn).
+- **Android** ContentProvider `status` sonucu: `bridgeVersion: 2`, `via` (`lan`/`tailscale`/`offline`), `metered`, `rttMs`. Uygulama `bridgeVersion` yoksa sürüm 1 sayar.

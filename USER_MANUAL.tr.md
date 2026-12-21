@@ -74,3 +74,16 @@ Telefonda **Ayarlar → Tema**: Koyu (varsayılan), Açık ya da Sistem. Bilgisa
 | Eşleşmeyi sıfırlamak istiyorum | Bilgisayarda Phoneix'te eşleşmeyi kaldırıp QR'ı yeniden tara. |
 
 Gizlilik: tüm trafik yerel ağda kalır ve AES‑256‑GCM ile şifrelenir; bulut yoktur. Ayrıntılar için [PROTOCOL.md](PROTOCOL.md).
+
+### Uzaktan erişim (Tailscale)
+Telefon başka bir ağdayken ya da mobil verideyken de Phoneix'i kullanmak için: hem bilgisayara hem telefona [Tailscale](https://tailscale.com) kur ve aynı hesapla giriş yap.
+Bilgisayarda **Ayarlar → Uzaktan erişim → Tailscale ile uzaktan bağlan**'ı aç, sonra telefonu bir kez yeniden eşleştir (QR). Telefon Wi‑Fi'de ya da hotspot'tayken yerel ağı, mobil veride Tailscale'i kendisi seçer.
+Telefonda **Ayarlar → Bağlantı** bölümünden "Yalnız yerel" ya da "Yalnız uzak" seçilebilir. Yalnızca kendi Tailscale hesabındaki cihazlar bağlanabilir; ilk bağlanan telefon sabitlenir, telefonu değiştirirsen Ayarlar'daki "Sabitli telefonu sıfırla"ya bas.
+Ekran yansıtma ve telefon uygulaması güncellemesi (adb) yalnızca yerel ağda çalışır.
+
+### Mobil veri
+Telefon mobil veride Tailscale üzerinden bağlıyken veri kotadan sayılır; yerel ağ ve telefonun kendi hotspot'u sayılmaz. Telefonda **Ayarlar → Mobil veri**: Akıllı (varsayılan), Sınırsız, Yalnız Wi‑Fi ve günlük sınır (100 MB / 300 MB / 1 GB).
+Akıllı modda bildirim, arama, pano ve deck her zaman çalışır; 5 MB üstü dosyalar ve günlük sınırı aşan aktarımlar için telefonda bildirim gelir ("İzin ver" / "Vazgeç"), monitör ve fotoğraf küçük resimleri hafifler, yurt dışında (dolaşım) büyük aktarım yapılmaz.
+
+### Uzaktan ekran yansıtma
+Telefon uzaktayken "Ekranı yansıt"a basınca telefona onay bildirimi gelir; "İzin ver" dersen kablosuz hata ayıklama 2 saat açılır, sonra kapanır. Bilgisayarın telefonla kablosuz hata ayıklamaya bir kez yerel ağda eşleşmiş olması gerekir (Ekran sekmesi). Uzakta çözünürlük ve bit hızı düşer (mobil veride dakikada ~20 MB). Telefon uygulaması güncellemesi uzakta kendiliğinden yapılmaz.

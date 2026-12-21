@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('phoneix', {
   deckPickApp: () => ipcRenderer.invoke('deck:pickapp'),
   ring: (on) => ipcRenderer.send('ring', on),
   clipSync: (on) => ipcRenderer.send('clipsync', on),
+  remoteSet: (on) => ipcRenderer.send('remote:set', on),
+  remoteUnpin: () => ipcRenderer.send('remote:unpin'),
   ringPick: () => ipcRenderer.invoke('ring:pick'),
   ringTest: () => ipcRenderer.send('ring:test'),
   callOpts: (o) => ipcRenderer.send('callopts', o),

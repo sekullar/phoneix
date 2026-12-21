@@ -11,8 +11,8 @@ android {
         applicationId = "app.phoneix"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.5.1"
+        versionCode = 11
+        versionName = "0.7.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -28,4 +28,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    testImplementation("junit:junit:4.13.2")
 }

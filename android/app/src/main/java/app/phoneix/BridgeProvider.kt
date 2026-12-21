@@ -34,6 +34,12 @@ class BridgeProvider : ContentProvider() {
                 if (r != null) putBoolean("allowed", true)
                 else putBoolean("allowed", false)
                 putBoolean("pcOnline", Bridge.pcOnline())
+                // sürüm 2: bağlantının türü. via: "lan" | "tailscale" | "offline"; metered: mobil veri kotasından sayılıyor; rttMs: -1 bilinmiyor
+                val online = Bridge.pcOnline()
+                putInt("bridgeVersion", 2)
+                putString("via", if (online) Link.lastVia.ifEmpty { "lan" } else "offline")
+                putBoolean("metered", online && DataBudget.metered(ctx))
+                putInt("rttMs", if (online) Link.lastRttMs else -1)
             }
             "register" -> {
                 val (rec, denied) = Bridge.register(ctx, app, pkg, x.getString("name") ?: app, x.getString("receiver") ?: "", x.getBoolean("interactive", false))

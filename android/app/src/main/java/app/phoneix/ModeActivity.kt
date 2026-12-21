@@ -187,7 +187,8 @@ class ModeActivity : Activity() {
                 if (r.ok && s != null) { fails = 0; r.host?.let { store.remember(it) }; ui { apply(s); online(true, store.pcName.ifEmpty { "Bilgisayar" }) } }
                 else { fails++; ui { online(false, if (r.ok) "Veri bekleniyor…" else "Bilgisayara ulaşılamıyor, deneniyor…") } }
             } else ui { online(true, store.pcName.ifEmpty { "Bilgisayar" }) }
-            val wait = if (fails > 0) 2000 else 1000 - (System.currentTimeMillis() - t0)
+            val gap = DataPolicy.statsIntervalMs(store.dataMode, DataBudget.metered(this, HostPlan.via(store.hosts.firstOrNull() ?: "")), DataBudget.roaming(this))
+            val wait = if (fails > 0) 2000 else gap - (System.currentTimeMillis() - t0)
             if (wait > 0) try { Thread.sleep(wait) } catch (e: InterruptedException) { return }
         }
     }

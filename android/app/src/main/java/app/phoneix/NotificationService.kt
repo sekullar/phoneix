@@ -52,7 +52,12 @@ class NotificationService : NotificationListenerService() {
             Calls.ensureWatcher(this)
             val (level, plugged) = batteryInfo()
             val poll = JSONObject().put("type", "poll").put("battery", level).put("charging", plugged).put("secure", KeepAlive.canWriteSecure(this)).put("adbwifi", KeepAlive.adbWifiEnabled(this)).put("ip", localIp()).put("ver", appVersion())
-            if (KeepAlive.adbWifiEnabled(this)) poll.put("adbports", org.json.JSONArray(KeepAlive.adbPorts(this)))
+            val snap = Net.snapshot(this)
+            RemoteAdb.expireIfDue(this)
+            if (Link.lastVia.isNotEmpty()) poll.put("via", Link.lastVia).put("rtt", Link.lastRttMs).put("metered", HostPlan.linkMetered(Link.lastVia, snap))
+            val held = DataBudget.held(); if (held.isNotEmpty()) poll.put("hold", org.json.JSONArray(held))
+            poll.put("data", JSONObject().put("mode", store.dataMode).put("usedMb", DataBudget.usedToday(this) / 1048576.0).put("capMb", store.dataCapMb).put("roaming", DataBudget.roaming(this)))
+            if (KeepAlive.adbWifiEnabled(this) && (snap.lanReachable || RemoteAdb.active(this))) poll.put("adbports", org.json.JSONArray(KeepAlive.adbPorts(this))) // mobil veride 29 bin portluk tarama yapılmaz
             Bridge.decorate(this, poll) // uygulama köprüsü: sürüm ve izinli uygulamalar
             val r = Link.send(key, store.hosts, store.port, poll, 40000)
             if (!r.ok) {
@@ -67,7 +72,7 @@ class NotificationService : NotificationListenerService() {
             fails = 0; failSince = 0L
             Bridge.lastPollOk = System.currentTimeMillis()
             if (alerted) { alerted = false; pcNotice(true) }
-            r.host?.let { store.remember(it); store.learn(listOf(it), r.reply?.optInt("p", store.port) ?: store.port, r.reply?.optJSONArray("h")) }
+            r.host?.let { store.remember(it); store.learn(listOf(it), r.reply?.optInt("p", store.port) ?: store.port, r.reply?.optJSONArray("h"), r.reply?.optJSONArray("ts"), r.reply?.optString("dns")?.takeIf { d -> d.isNotBlank() }) }
             val cmds =r.reply?.optJSONArray("cmds")
             if (cmds != null) for (i in 0 until cmds.length()) {
                 val c = cmds.getJSONObject(i)
@@ -83,6 +88,11 @@ class NotificationService : NotificationListenerService() {
                     "app", "appperm" -> Bridge.onCmd(this, key, store, c) // uygulama köprüsü (BRIDGE.md)
                     "adbwifi" -> {
                         val on = c.optBoolean("on", true)
+                        // uzaktan (Tailscale) gelen istek her zaman telefonda onay ister; bayrağı olmayan komut da, yol Tailscale ise uzak sayılır
+                        if (c.optBoolean("remote", false) || r.via == "tailscale") {
+                            if (on) RemoteAdb.ask(this, DataBudget.metered(this, "tailscale")) else RemoteAdb.stop(this)
+                            continue
+                        }
                         KeepAlive.setAdbWifi(this, on)
                         if (on) io.execute { // portu bulunca hemen bildir: bilgisayar bir sonraki yoklamayı beklemesin
                             var ports = emptyList<Int>()
@@ -90,7 +100,8 @@ class NotificationService : NotificationListenerService() {
                             Link.send(key, store.hosts, store.port, JSONObject().put("type", "adbport").put("ports", org.json.JSONArray(ports)))
                         }
                     }
-                    "keepalive" -> if (c.optBoolean("on", true)) KeepAlive.on(this) else KeepAlive.off()
+                    "keepalive" -> if (!c.optBoolean("on", true)) KeepAlive.off()
+                        else if (r.via != "tailscale" || RemoteAdb.active(this)) KeepAlive.on(this) // uzaktan, onay olmadan kablosuz hata ayıklamayı geri açan döngü başlatılmaz
                     "reply" -> {
                         val id = c.optString("id"); val text = c.optString("text")
                         io.execute { // yanıtı bildirime yaz, sonucu bilgisayara bildir
@@ -107,6 +118,8 @@ class NotificationService : NotificationListenerService() {
             for (i in 0 until arr.length()) {
                 val f = arr.getJSONObject(i)
                 val name = f.optString("name", "dosya")
+                val fid = f.getString("id")
+                if (DataBudget.gate(this, fid, name, f.optLong("size", 0), false) != DataPolicy.Verdict.ALLOW) continue // onay bekleniyor ya da mobil veride reddedildi: `hold` ile bildirilir
                 val done = Transfers.receive(this, key, store.hosts, store.port, f.getString("id"), name) { }
                 if (done) announce("Dosya geldi", name) else nap(5000)
             }

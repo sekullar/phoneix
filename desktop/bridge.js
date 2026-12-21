@@ -8,6 +8,9 @@ const CHUNK_BYTES = 40 * 1024;
 const MAX_BYTES = 512 * 1024;
 const MESSAGE_TTL = 2 * 60 * 1000;
 const REQUEST_TTL = 30 * 1000;
+const REMOTE_REQUEST_TTL = 90 * 1000; // over Tailscale a request may wait longer
+const MAX_MESSAGE_TTL = 10 * 60 * 1000; // `ttlMs` of /bridge/send, for links that drop for a while
+const BRIDGE_VERSION = 2;
 
 function createBridge(options = {}) {
   const now = options.now || Date.now;
@@ -26,6 +29,7 @@ function createBridge(options = {}) {
   let paired = false;
   let onlineAt = 0;
   let phoneBridge = false;
+  let link = { via: '', rttMs: -1, metered: false };
   let wakeFn = () => {};
 
   const validApp = (app) => typeof app === 'string' && APP_RE.test(app);
@@ -37,7 +41,7 @@ function createBridge(options = {}) {
 
   function prune() {
     const t = now();
-    for (const [id, item] of outbound) if (t - item.created >= MESSAGE_TTL) {
+    for (const [id, item] of outbound) if (t - item.created >= (item.ttl || MESSAGE_TTL)) {
       outbound.delete(id);
       const pending = requests.get(id);
       if (pending) { requests.delete(id); unschedule(pending.timer); pending.resolve(appError('timeout')); }
@@ -47,7 +51,7 @@ function createBridge(options = {}) {
     for (const [id, request] of phoneRequests) if (t - request.created >= MESSAGE_TTL) phoneRequests.delete(id);
   }
 
-  function queueMessage(app, kind, data, ref) {
+  function queueMessage(app, kind, data, ref, ttl) {
     const id = makeId();
     const bytes = Buffer.from(data, 'utf8');
     const parts = [];
@@ -58,7 +62,7 @@ function createBridge(options = {}) {
       parts.push(cmd);
       if (!bytes.length) break;
     }
-    outbound.set(id, { id, app, kind, parts, created: now() });
+    outbound.set(id, { id, app, kind, parts, created: now(), ttl: ttl || MESSAGE_TTL });
     wake();
     return id;
   }
@@ -219,7 +223,8 @@ function createBridge(options = {}) {
     if (method === 'GET' && routePath === '/bridge/status') {
       const state = {};
       for (const [app, entry] of apps) state[app] = { allowed: entry.allowed };
-      return ok(200, { ok: true, phone: { paired, online: isOnline(), bridge: phoneBridge }, apps: state });
+      // link: how the phone is reached right now (v2). via: lan | tailscale | offline; metered: counts against the phone's mobile data
+      return ok(200, { ok: true, bridgeVersion: BRIDGE_VERSION, phone: { paired, online: isOnline(), bridge: phoneBridge }, link: { via: isOnline() ? (link.via || 'lan') : 'offline', rttMs: isOnline() ? link.rttMs : -1, metered: isOnline() && link.metered }, apps: state });
     }
     if (method === 'POST' && routePath === '/bridge/register') {
       if (!validApp(body.app) || typeof body.name !== 'string' || !body.name.trim() || body.name.length > 80) return error(400, 'bad');
@@ -240,10 +245,14 @@ function createBridge(options = {}) {
       const bytes = validData(body.data);
       if (!bytes) return error(413, 'toolarge');
       const data = bytes.toString('utf8');
-      if (routePath === '/bridge/send') return ok(200, { ok: true, id: queueMessage(body.app, 'send', data) });
-      const timeout = Number.isFinite(body.timeoutMs) ? Math.max(1, Math.min(REQUEST_TTL, Math.trunc(body.timeoutMs))) : REQUEST_TTL;
+      if (routePath === '/bridge/send') {
+        const ttl = Number.isFinite(body.ttlMs) ? Math.max(1000, Math.min(MAX_MESSAGE_TTL, Math.trunc(body.ttlMs))) : MESSAGE_TTL;
+        return ok(200, { ok: true, id: queueMessage(body.app, 'send', data, undefined, ttl) });
+      }
+      const cap = link.via === 'tailscale' ? REMOTE_REQUEST_TTL : REQUEST_TTL;
+      const timeout = Number.isFinite(body.timeoutMs) ? Math.max(1, Math.min(cap, Math.trunc(body.timeoutMs))) : REQUEST_TTL;
       return new Promise((resolve) => {
-        const id = queueMessage(body.app, 'req', data);
+        const id = queueMessage(body.app, 'req', data, undefined, Math.max(MESSAGE_TTL, timeout + 1000));
         const timer = schedule(() => {
           requests.delete(id); outbound.delete(id); resolve(ok(200, appError('timeout')));
         }, timeout);
@@ -288,6 +297,7 @@ function createBridge(options = {}) {
     route, onPhoneMessage, onPollFromPhone, takeForPoll, pending,
     onWake(fn) { wakeFn = typeof fn === 'function' ? fn : () => {}; },
     reset,
+    setLink(l) { link = { via: l && l.via === 'tailscale' ? 'tailscale' : l && l.via === 'lan' ? 'lan' : '', rttMs: l && Number.isInteger(l.rttMs) ? l.rttMs : -1, metered: !!(l && l.metered) }; },
     setPhoneState(value) { paired = !!value; if (!paired) { onlineAt = 0; phoneBridge = false; permissions.clear(); } },
   };
 }

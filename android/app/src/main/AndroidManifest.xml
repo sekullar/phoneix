@@ -60,6 +60,8 @@
             </intent-filter>
         </service>
         <receiver android:name=".ReplyTestReceiver" android:exported="false" />
+        <receiver android:name=".DataBudget$Receiver" android:exported="false" />
+        <receiver android:name=".RemoteAdb$Receiver" android:exported="false" />
         <receiver android:name=".DebugShot" android:exported="true" />
         <activity android:name=".AppsActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".BridgeAppsActivity" android:exported="false" android:screenOrientation="portrait" />

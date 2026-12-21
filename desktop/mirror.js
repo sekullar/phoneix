@@ -3,7 +3,7 @@
 const { spawn, execFile } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
 
-let ctx = { userData: () => '', phoneIp: () => '', phoneName: () => '', cmd: () => {}, caps: () => ({}), layout: () => [], up: () => {}, down: () => {} }, child = null, userStopped = false, reconnecting = false, lastOpts = null, tries = 0, lastError = '', startedAt = 0, devCache = { t: 0, list: [] };
+let ctx = { userData: () => '', phoneIp: () => '', phoneName: () => '', cmd: () => {}, caps: () => ({}), remote: () => false, layout: () => [], up: () => {}, down: () => {} }, child = null, userStopped = false, reconnecting = false, lastOpts = null, tries = 0, lastError = '', startedAt = 0, devCache = { t: 0, list: [] };
 const init = (c) => { ctx = { ...ctx, ...c }; };
 
 const exists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
@@ -63,7 +63,7 @@ function scan(ip, lo, hi, ms = 350) {
     pump();
   });
 }
-let lastWifiAddr = '', lastOffline = 0;
+let lastWifiAddr = '', lastOffline = 0, remoteWait = '';
 const badAddrs = new Map();
 async function scanConnect(fast = false) {
   const ip = ctx.phoneIp(); if (!ip) return false;
@@ -148,6 +148,15 @@ async function phoneSize(serial) { // adb shell wm size → "Physical size: 1080
 async function ensureDevice() {
   let list = await devices(true); if (list.length) return list;
   const got = async () => { list = await devices(true); return list.length > 0; };
+  if (ctx.remote()) { // Tailscale üzerinden: telefon sahibine sorar (bildirim), onaylarsa kablosuz hata ayıklamayı süreli açıp portunu bildirir. Ağ taraması ve mDNS yok
+    const t0 = Date.now();
+    ctx.cmd({ type: 'adbwifi', on: true });
+    for (let i = 0; i < 90 && !(ctx.caps().portsAt > t0); i++) await sleep(500); // onay için en çok 45 sn
+    remoteWait = ctx.caps().portsAt > t0 ? 'ok' : 'noapproval';
+    if (remoteWait === 'ok' && await scanConnect(true) && await got()) return list;
+    return [];
+  }
+  remoteWait = '';
   if (await scanConnect(true) && await got()) return list; // telefonun bildirdiği port / son adres: en hızlı yol
   const caps = ctx.caps();
   if (caps.secure && !caps.ports.length) { // kablosuz hata ayıklama kapalı: telefona açtır, port bildirmesini bekle (en fazla ~8 sn)
@@ -166,13 +175,15 @@ async function start(opts = {}) {
   const sc = find(); if (!sc) return { ok: false, error: 'scrcpy bulunamadı' };
   userStopped = false; lastOpts = opts;
   const list = await ensureDevice();
+  if (!list.length && remoteWait) return { ok: false, error: remoteWait === 'noapproval' ? 'Telefonda uzak ekran yansıtma onaylanmadı (45 sn). Telefondaki bildirimde "İzin ver"e dokun ve tekrar dene.' : 'Telefon uzaktan hata ayıklamaya bağlanılamadı. Tailscale açık mı, telefonda kablosuz hata ayıklama izni var mı?' };
   if (!list.length) return { ok: false, error: lastOffline ? 'Telefon bağlı ama onay bekliyor: telefondaki "kablosuz hata ayıklamaya izin ver" penceresini onayla (Bu ağda her zaman izin ver).' : ctx.caps().secure ? 'Telefon kablosuz bağlanamadı. Telefon aynı ağda mı?' : hint('ADB device not found') };
   ctx.cmd({ type: 'keepalive', on: true }); // yansıtma boyunca telefonun Wi‑Fi'si ve işlemcisi uyumasın
   const dev = list.find((d) => !d.wifi) || list[0];
   const title = 'Phoneix · ' + (ctx.phoneName() || dev.model || 'Telefon');
-  const args = ['-s', dev.serial, '--window-title', title, '--max-fps', '60', '--video-bit-rate', '8M',
+  const slow = ctx.remote(); // internet üzerinden: daha düşük çözünürlük ve bit hızı (mobil veride dakikada ~20 MB)
+  const args = ['-s', dev.serial, '--window-title', title, '--max-fps', slow ? '30' : '60', '--video-bit-rate', slow ? '3M' : '8M',
     // Kablosuzda akıcılık: uzun kenarı 1600 pikselle sınırla (pencere zaten küçük), sabit bit hızı (CBR) Wi-Fi'de ani veri patlamalarını önler
-    '--max-size', '1600', '--video-codec-options=bitrate-mode=2'];
+    '--max-size', slow ? '1280' : '1600', '--video-codec-options=bitrate-mode=2'];
   args.push(...ctx.layout(await phoneSize(dev.serial))); // çerçeve açıksa: pencere çerçevenin ekran alanına oturur
   if (opts.audio === false) args.push('--no-audio');
   if (opts.screenOff) args.push('--turn-screen-off');

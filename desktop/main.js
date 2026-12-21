@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, safeStorage, Notification, dialog, shell, clipboard } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os');
 const server = require('./server');
+const tailscale = require('./tailscale');
 const files = require('./files');
 const bridge = require('./bridge');
 const remote = require('./remote');
@@ -36,7 +37,7 @@ let win = null, tray = null, quitting = false, activity = [];
 
 // ---------- kalıcı veri: userData/store.json (anahtar Windows DPAPI ile şifreli) ----------
 const storeFile = () => path.join(app.getPath('userData'), 'store.json');
-let store = { key: '', name: '', lastMsg: 0, saveDir: '', clipSync: true, mirrorAudio: true, mirrorOff: false, callOnBar: true, callRing: true, callPauseMedia: true, ringSound: 'app', ringFile: '' };
+let store = { key: '', name: '', lastMsg: 0, remoteOn: false, remoteNode: '', saveDir: '', clipSync: true, mirrorAudio: true, mirrorOff: false, callOnBar: true, callRing: true, callPauseMedia: true, ringSound: 'app', ringFile: '' };
 const replies = new Map(); // yanıtlanabilir bildirimler: id -> {app, title, text}
 let call = { state: 'idle', who: '', speaker: false };
 let phone = { secure: false, adbwifi: false, battery: -1, charging: false, t: 0, low: false }, lastClip = '', ringing = false;
@@ -81,6 +82,8 @@ async function forward(n) {
   return 'windows';
 }
 
+// Telefon şu anda Tailscale üzerinden mi bağlı (son yoklama yolu)?
+const viaRemote = () => phone.via === 'tailscale' && Date.now() - phone.t < 120000;
 function setPorts(p) {
   if (!Array.isArray(p)) return;
   phone.ports = p.filter((x) => Number.isInteger(x) && x > 1023 && x < 65536).slice(0, 8); phone.portsT = Date.now();
@@ -128,11 +131,15 @@ async function onMessage(m, first, gone) {
     // Uzun yoklama 25 sn tutulur; 90 sn'den uzun sessizlikten sonra gelen ilk yoklama = telefon (yeniden) bağlandı
     setPorts(m.adbports);
     bridge.onPollFromPhone(m);
+    bridge.setLink({ via: m.via, rttMs: m.rtt, metered: m.metered === true });
     phone.ver = apkupdate.VER.test(String(m.ver || '')) ? m.ver : ''; // 0.3.0 ve öncesi uygulama sürüm bildirmez
+    phone.via = m.via === 'tailscale' ? 'tailscale' : m.via === 'lan' ? 'lan' : ''; phone.rtt = Number.isInteger(m.rtt) && m.rtt >= 0 && m.rtt < 60000 ? m.rtt : -1; phone.metered = m.metered === true; // bağlantı türü (0.6+)
     setTimeout(() => autoUpdateApk(), 3000); // yoklama yanıtını geciktirmesin
     if (Date.now() - phone.t > 90000) { note('online', 'Telefon bağlandı'); forward({ title: 'Telefon bağlandı', text: store.name || 'Telefon', ttl: 3 }); }
     if (Number.isInteger(m.battery) && m.battery >= 0 && m.battery <= 100) { phone = { ...phone, battery: m.battery, charging: !!m.charging, secure: m.secure === true, adbwifi: m.adbwifi === true, ip: typeof m.ip === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(m.ip) ? m.ip : phone.ip, t: Date.now() }; batteryWatch(); }
-    return files.onPoll(gone).then((reply) => {
+    const hold = Array.isArray(m.hold) ? m.hold.filter((x) => typeof x === 'string' && /^[0-9a-f]{8,32}$/.test(x)).slice(0, 50) : [];
+    if (m.data && typeof m.data === 'object') phone.data = { mode: m.data.mode | 0, usedMb: Math.max(0, +m.data.usedMb || 0), capMb: Math.max(0, m.data.capMb | 0), roaming: m.data.roaming === true };
+    return files.onPoll(gone, hold).then((reply) => {
       if (!reply) return null;
       reply.cmds = [...(reply.cmds || []), ...bridge.takeForPoll()];
       return reply;
@@ -168,8 +175,9 @@ async function onMessage(m, first, gone) {
 
 // ---------- arayüz durumu ----------
 async function state() {
-  const l = dynbarLink(), s = server.status();
+  const l = dynbarLink(), s = server.status(), ts = await tailscale.status();
   return {
+    remote: { on: !!store.remoteOn, installed: ts.installed, running: ts.running, state: ts.state, ips: ts.ips, dns: ts.dns, pinned: !!store.remoteNode, via: s.lastVia, phoneVia: phone.via || '', rtt: phone.rtt == null ? -1 : phone.rtt, metered: !!phone.metered, data: phone.data || null },
     paired: !!store.key, name: store.name, lastMsg: store.lastMsg, listening: s.listening, port: s.port, pairing: s.pairing, ips: s.ips,
     apk: apkInfo(), dynbar: l ? await dynbarAlive(l) : false, mirror: await mirror.status(), phoneIp: server.status().lastIp, mirrorAudio: store.mirrorAudio !== false, mirrorReconnect: store.mirrorReconnect !== false, mirrorOff: !!store.mirrorOff, transfers: files.list(), replies: [...replies.values()].reverse().slice(0, 5), phone: phone.t ? { battery: phone.battery, charging: phone.charging, t: phone.t } : null, clipSync: store.clipSync, callOnBar: store.callOnBar !== false, callRing: store.callRing !== false, callPauseMedia: store.callPauseMedia !== false, ringSound: store.ringSound || 'app', ringFile: store.ringFile ? path.basename(store.ringFile) : '', phoneRing: fs.existsSync(phoneRingPath()), ringing, saveDir: saveDir(), outPending: files.pendingCount(), autostart: app.getLoginItemSettings().openAtLogin, activity: activity.slice(0, 12)
   };
@@ -292,6 +300,7 @@ async function installApk(manual) {
 }
 // Otomatik: her sürüm için bir kez denenir (başarısızsa kullanıcı düğmeyle yeniden dener); telefon bağlıyken
 function autoUpdateApk() {
+  if (viaRemote()) return; // uzaktayken (mobil veri) 7,5 MB'lık güncellemeyi kendiliğinden yollama; yerel ağa gelince yapılır
   const b = apkupdate.bundled();
   if (store.apkAuto === false || !b || apkSt.state === 'installing' || store.apkTried === b.version || !apkupdate.outdated(phone.ver, b)) return;
   store.apkTried = b.version; save();
@@ -539,7 +548,15 @@ function startApi() {
   });
   api.listen(0, '127.0.0.1', () => { apiPort = api.address().port; syncLink(); });
 }
-ipcMain.handle('pair', () => server.pair().catch(() => null));
+// ---------- uzak erişim (Tailscale) ----------
+const verifyRemote = async (ip) => { // yalnızca bu kullanıcının kendi cihazı; ilk doğrulanan telefon sabitlenir
+  const v = await tailscale.verifyPeer(ip, { pinned: store.remoteNode || '' });
+  if (v.ok && !store.remoteNode) { store.remoteNode = v.stableId; save(); log('uzak cihaz sabitlendi'); push(); }
+  return v;
+};
+ipcMain.on('remote:set', (_e, on) => { store.remoteOn = !!on; tailscale.reset(); save(); push(); note('remote', store.remoteOn ? 'Uzaktan erişim açıldı' : 'Uzaktan erişim kapatıldı'); });
+ipcMain.on('remote:unpin', () => { store.remoteNode = ''; save(); push(); note('remote', 'Uzak cihaz sabitlemesi sıfırlandı'); });
+ipcMain.handle('pair', () => { store.remoteNode = ''; save(); return server.pair().catch(() => null); });
 // Telefon uygulaması (APK) indirme adresi: en son Release'teki Phoneix.apk
 const APK_URL = 'https://github.com/sekullar/phoneix/releases/latest/download/Phoneix.apk';
 ipcMain.handle('apk:info', () => {
@@ -548,7 +565,7 @@ ipcMain.handle('apk:info', () => {
 });
 ipcMain.on('apk:open', () => shell.openExternal(APK_URL));
 ipcMain.on('cancel', () => { server.cancelPair(); push(); });
-ipcMain.on('unpair', () => { store.key = ''; store.name = ''; store.lastMsg = 0; save(); server.sync(); files.reset(); remote.clear(); phone = { battery: -1, charging: false, t: 0, low: false }; syncLink(); note('unpair', 'Eşleştirme kaldırıldı'); });
+ipcMain.on('unpair', () => { store.key = ''; store.name = ''; store.lastMsg = 0; store.remoteNode = ''; save(); server.sync(); files.reset(); remote.clear(); phone = { battery: -1, charging: false, t: 0, low: false }; syncLink(); note('unpair', 'Eşleştirme kaldırıldı'); });
 ipcMain.on('unpair', () => bridge.reset());
 ipcMain.handle('test', async () => {
   const via = await forward({ title: 'Phoneix', text: 'Bilgisayardan test bildirimi' });
@@ -610,10 +627,10 @@ app.whenReady().then(() => {
     bar: (title, text) => forward({ title: title || 'Deck', text: text || '', icon: '🎛️', ttl: 4 }),
     mirrorToggle: () => { mirror.status().then((s) => (s.running ? stopMirror() : startMirror())); }
   });
-  mirror.init({ userData: () => app.getPath('userData'), phoneIp: () => phone.ip || server.status().lastIp, phoneName: () => store.name, layout: (sz) => { if (sz && (!store.mirrorSize || store.mirrorSize.w !== sz.w || store.mirrorSize.h !== sz.h)) { store.mirrorSize = sz; save(); } return frame.layout(sz); }, up: (t) => frame.attach(t), down: (final) => { if (final) frame.close(); else frame.detach('reconnecting'); }, cmd: (c) => remote.push(c), caps: () => ({ secure: phone.secure && Date.now() - phone.t < 120000, ports: phone.adbwifi && Date.now() - (phone.portsT || 0) < 120000 ? phone.ports || [] : [] }), changed: push });
+  mirror.init({ userData: () => app.getPath('userData'), phoneIp: () => (viaRemote() ? server.status().lastIp : phone.ip || server.status().lastIp), remote: viaRemote, phoneName: () => store.name, layout: (sz) => { if (sz && (!store.mirrorSize || store.mirrorSize.w !== sz.w || store.mirrorSize.h !== sz.h)) { store.mirrorSize = sz; save(); } return frame.layout(sz); }, up: (t) => frame.attach(t), down: (final) => { if (final) frame.close(); else frame.detach('reconnecting'); }, cmd: (c) => remote.push(c.type === 'adbwifi' && viaRemote() ? { ...c, remote: true } : c), caps: () => ({ portsAt: phone.portsT || 0, secure: phone.secure && Date.now() - phone.t < 120000, ports: phone.adbwifi && Date.now() - (phone.portsT || 0) < 120000 ? phone.ports || [] : [] }), changed: push });
   files.init({ cmds: remote, bridgePending: bridge.pending, getDir: saveDir, changed: push, arrived: (name, size) => { note('file-in', 'Dosya geldi: ' + name); forward({ title: 'Telefondan dosya', text: name, icon: '📥' }); } });
   startApi();
-  server.init({ getKey: () => unseal(store.key), setKey: (k) => { store.key = seal(k); save(); push(); syncLink(); }, onMessage, log, changed: push });
+  server.init({ getKey: () => unseal(store.key), setKey: (k) => { store.key = seal(k); save(); push(); syncLink(); }, onMessage, log, changed: push, remoteOn: () => !!store.remoteOn, verifyPeer: verifyRemote });
   callui.init({ onAction: (a) => { if (a === 'reject') call.rejected = true; remote.push({ type: 'call', action: a }); } });
   createTray(); createWindow();
   setInterval(() => { if (alive(win) && win.isVisible()) push(); }, 5000); // "son mesaj" süresi ve Dynamic Bar durumu tazelensin

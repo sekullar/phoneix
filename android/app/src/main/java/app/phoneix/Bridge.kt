@@ -72,7 +72,7 @@ object Bridge {
     fun decorate(ctx: Context, poll: JSONObject) {
         val o = loadRecords(ctx); val arr = JSONArray()
         for (k in o.keys()) if (o.optJSONObject(k)?.optBoolean("allowed") == true) arr.put(k)
-        poll.put("bridge", 1).put("apps", arr)
+        poll.put("bridge", 1).put("bv", 2).put("apps", arr) // bridge:1 eski masaüstüleri için kalır, bv = köprü sürümü
     }
 
     fun allowedList(ctx: Context): List<Pair<String, String>> {

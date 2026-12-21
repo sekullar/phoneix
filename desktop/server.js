@@ -5,8 +5,9 @@
 // Düz metin: {"t": ms, "type": "hello"|"test"|..., ...}. Yanıt aynı biçimde şifrelidir; telefon da bilgisayarı böyle doğrular.
 // Anahtar yanlış, zaman 60 sn dışında veya nonce tekrar ise yanıt 404 (anahtarı bilmeyen bir şey öğrenemez).
 const http = require('http'), crypto = require('crypto'), os = require('os');
+const netpolicy = require('./netpolicy'), tailscale = require('./tailscale');
 const AAD = Buffer.from('phoneix1'), PORT = 47810, WINDOW = 60000;
-let ctx, server = null, port = 0, pending = null, seen = new Map(), hits = [], lastSeen = 0, lastIp = '';
+let ctx, server = null, port = 0, pending = null, seen = new Map(), hits = [], lastSeen = 0, lastIp = '', lastVia = '';
 
 const key = () => { const k = ctx.getKey(); return k ? Buffer.from(k, 'base64') : null; };
 
@@ -34,6 +35,9 @@ const limited = () => { const n = Date.now(); while (hits.length && n - hits[0] 
 function handle(req, res) {
   const miss = () => { res.statusCode = 404; res.end(); };
   if (req.method !== 'POST' || req.url !== '/phoneix/v1' || limited()) return miss();
+  // source check before anything is read: private networks and loopback, Tailscale only while remote access is on
+  const src = netpolicy.norm(req.socket.remoteAddress), pol = netpolicy.allow(src, { remoteOn: !!(ctx.remoteOn && ctx.remoteOn()) });
+  if (!pol.ok) return miss();
   let body = '', size = 0;
   req.on('data', (d) => { size += d.length; if (size > 4 * 1024 * 1024) { miss(); req.destroy(); } else body += d; });
   let gone = false; res.on('close', () => { gone = true; });
@@ -42,9 +46,13 @@ function handle(req, res) {
     let k = key(), r = open(k, body), fromPending = false;
     if (!r && pending) { r = open(pending, body); if (r) { k = pending; fromPending = true; } }
     if (!r || !fresh(r.nonce, r.msg.t)) return miss();
+    if (pol.kind === 'tailscale' && ctx.verifyPeer) { // remote: the peer must be this user's own device (and the same one as before)
+      let v = { ok: false }; try { v = await ctx.verifyPeer(src); } catch { /* treated as refused */ }
+      if (!v.ok) { ctx.log && ctx.log('uzak bağlantı reddedildi:', v.reason || 'bilinmiyor', src); return miss(); }
+    }
     if (fromPending) { ctx.setKey(pending.toString('base64')); pending = null; } // ilk geçerli mesaj: eşleştirme tamam
-    lastSeen = Date.now(); lastIp = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-    let out = { ok: true, name: os.hostname(), h: ips(), p: port }; // güncel adresler: telefon bilgisayarın IP'si değişse de yenisini öğrenir
+    lastSeen = Date.now(); lastIp = src; lastVia = pol.kind === 'tailscale' ? 'tailscale' : 'lan';
+    let out = { ok: true, name: os.hostname(), h: ips(), p: port, ...(await remoteInfo()) }; // güncel adresler: telefon bilgisayarın IP'si değişse de yenisini öğrenir
     try {
       const extra = await ctx.onMessage(r.msg, fromPending, () => gone);
       if (extra === null) return res.end(); // istemci uzun beklemeden vazgeçti
@@ -68,15 +76,23 @@ function sync() {
   } else if (!want && server) { const s = server; server = null; port = 0; try { s.close(); } catch {} ctx.changed && ctx.changed(); }
 }
 
-function ips() { // özel ağ adresleri (192.168.x.x, 10.x, 172.16-31.x); sanal bağdaştırıcılar sona, Tailscale (100.64.0.0/10) en sona
-  const out = [];
+function addrs() { // özel ağ adresleri (192.168.x.x, 10.x, 172.16-31.x) ve Tailscale (100.64.0.0/10) ayrı ayrı; sanal bağdaştırıcılar yerel listenin sonuna
+  const lan = [], ts = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) {
     if (a.family !== 'IPv4' || a.internal) continue;
-    const tailscale = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address);
-    if (!tailscale && !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) continue;
-    out.push({ ip: a.address, rank: tailscale ? 2 : /vEthernet|VirtualBox|VMware|WSL|Hyper-V|Docker|Loopback/i.test(name) ? 1 : 0 });
+    if (netpolicy.isTailscale(a.address)) ts.push(a.address);
+    else if (netpolicy.isLan(a.address)) lan.push({ ip: a.address, rank: /vEthernet|VirtualBox|VMware|WSL|Hyper-V|Docker|Loopback/i.test(name) ? 1 : 0 });
   }
-  return out.sort((a, b) => a.rank - b.rank).map((x) => x.ip); // evde yerel ağ önce denenir; dışarıdayken Tailscale adresine düşer
+  return { lan: lan.sort((a, b) => a.rank - b.rank).map((x) => x.ip), ts };
+}
+// Telefona bildirilen adresler: yerel ağ önce; uzak erişim açıksa Tailscale en sona (eski telefon sürümleri `h` listesinden öğrenir)
+function ips() { const a = addrs(); return ctx && ctx.remoteOn && ctx.remoteOn() ? [...a.lan, ...a.ts] : a.lan; }
+// Uzak erişim açıkken telefona Tailscale adresleri ve MagicDNS adı da bildirilir (telefon ağa göre sıralar)
+async function remoteInfo() {
+  if (!(ctx && ctx.remoteOn && ctx.remoteOn())) return {};
+  const st = await tailscale.status(), a = addrs();
+  const ts = st.running && st.ips.length ? st.ips : a.ts;
+  return ts.length ? { ts, ...(st.dns ? { dns: st.dns } : {}) } : {};
 }
 
 // Yeni eşleştirme: yeni anahtar bekleyen olarak tutulur, telefon ilk mesajı gönderince kalıcı olur (eski eşleştirme o ana kadar geçerli)
@@ -86,20 +102,20 @@ function pair() {
     const t0 = Date.now(), wait = setInterval(() => {
       if (port || Date.now() - t0 > 3000) { clearInterval(wait); resolve(); }
     }, 50);
-  }).then(() => {
-    const data = { v: 1, n: os.hostname(), h: ips(), p: port, k: pending.toString('base64') };
+  }).then(async () => {
+    const data = { v: 1, n: os.hostname(), h: ips(), p: port, k: pending.toString('base64'), ...(await remoteInfo()) };
     const url = 'phoneix://pair?d=' + Buffer.from(JSON.stringify(data)).toString('base64url');
     const qr = require('qrcode-generator')(0, 'M'); qr.addData(url); qr.make();
     return { svg: qr.createSvgTag({ cellSize: 5, margin: 3, scalable: true }), ips: data.h, port, url };
   });
 }
 function cancelPair() { pending = null; sync(); }
-const status = () => ({ listening: !!server, port, pairing: !!pending, lastSeen, lastIp, ips: ips() });
+const status = () => ({ listening: !!server, port, pairing: !!pending, lastSeen, lastIp, lastVia, ips: ips() });
 function destroy() { pending = null; if (server) { try { server.close(); } catch {} server = null; port = 0; } }
 
 module.exports = {
   // c: {getKey(), setKey(b64), onMessage(msg, firstMessage) -> yanıt alanları, log, changed()}
   init: (c) => { ctx = c; sync(); },
-  sync, pair, cancelPair, status, destroy,
-  _seal: seal, _open: open
+  sync, pair, cancelPair, status, destroy, addrs,
+  _seal: seal, _open: open, _handle: handle
 };

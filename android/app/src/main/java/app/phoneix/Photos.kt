@@ -65,6 +65,7 @@ object Photos {
 
     private fun sendList(ctx: Context, key: ByteArray, store: Store, reply: JSONObject, offset: Int, limit: Int) {
         val items = JSONArray(); var more = false
+        val (side, quality) = DataPolicy.thumb(store.dataMode, DataBudget.metered(ctx, HostPlan.via(store.hosts.firstOrNull() ?: ""))) // mobil veride daha küçük/hafif küçük resim
         val cols = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.SIZE)
         ctx.contentResolver.query(uriBase, cols, null, null, MediaStore.Images.Media.DATE_ADDED + " DESC")?.use { c ->
             if (c.moveToPosition(offset)) {
@@ -73,8 +74,8 @@ object Photos {
                     val id = c.getLong(0)
                     val o = JSONObject().put("id", id.toString()).put("name", c.getString(1) ?: "").put("t", c.getLong(2)).put("size", c.getLong(3))
                     try {
-                        val th = ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(uriBase, id), Size(240, 240), null)
-                        o.put("thumb", jpeg(th, 70)); th.recycle()
+                        val th = ctx.contentResolver.loadThumbnail(ContentUris.withAppendedId(uriBase, id), Size(side, side), null)
+                        o.put("thumb", jpeg(th, quality)); th.recycle()
                     } catch (e: Exception) { android.util.Log.w("PhoneixPhotos", "küçük resim yok id=$id: ${e.javaClass.simpleName} ${e.message}") }
                     items.put(o)
                 } while (c.moveToNext())

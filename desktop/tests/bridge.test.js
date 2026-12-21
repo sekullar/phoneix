@@ -143,3 +143,51 @@ test('hatalı JSON biçimli gövde, sırası bozuk/kısa parça ve yinelenen id 
   const polled = await bridge.route('GET', '/bridge/poll?app=demo');
   assert.deepEqual(polled.json.msgs, [{ id: 'same-phone-id', data: 'once', reply: false }]);
 });
+
+test('v2: status bildirir bağlantı türünü (lan/tailscale/offline), eski phone alanı değişmez', async () => {
+  const { bridge, clock } = setup();
+  let status = await bridge.route('GET', '/bridge/status');
+  assert.equal(status.json.bridgeVersion, 2);
+  assert.deepEqual(status.json.link, { via: 'lan', rttMs: -1, metered: false }); // eski telefon via bildirmez: yerel sayılır
+  bridge.setLink({ via: 'tailscale', rttMs: 42, metered: true });
+  status = await bridge.route('GET', '/bridge/status');
+  assert.deepEqual(status.json.link, { via: 'tailscale', rttMs: 42, metered: true });
+  assert.deepEqual(status.json.phone, { paired: true, online: true, bridge: true });
+  clock.advance(121000);
+  status = await bridge.route('GET', '/bridge/status');
+  assert.deepEqual(status.json.link, { via: 'offline', rttMs: -1, metered: false });
+});
+
+test('v2: send ttlMs iletinin ömrünü uzatır (en çok 10 dk), varsayılan 2 dk', async () => {
+  const { bridge, clock } = setup();
+  await registerAllowed(bridge);
+  await bridge.route('POST', '/bridge/send', { app: 'demo', data: 'short' });
+  await bridge.route('POST', '/bridge/send', { app: 'demo', data: 'long', ttlMs: 5 * 60 * 1000 });
+  await bridge.route('POST', '/bridge/send', { app: 'demo', data: 'capped', ttlMs: 99 * 60 * 1000 });
+  assert.equal(bridge.pending(), 3);
+  clock.advance(121000);
+  assert.equal(bridge.pending(), 2); // the default one expired
+  clock.advance(5 * 60 * 1000 - 121000 + 1000);
+  assert.equal(bridge.pending(), 1); // 5 minutes passed: only the capped one (10 min) is left
+  clock.advance(5 * 60 * 1000);
+  assert.equal(bridge.pending(), 0);
+});
+
+test('v2: request zaman aşımı sınırı yerelde 30 sn, Tailscale üzerinde 90 sn', async () => {
+  const { bridge, clock } = setup();
+  await registerAllowed(bridge);
+  let local;
+  const a = bridge.route('POST', '/bridge/request', { app: 'demo', data: 'q', timeoutMs: 80000 }).then((v) => { local = v; });
+  clock.advance(30000);
+  await a;
+  assert.deepEqual(local, { status: 200, json: { ok: false, error: 'timeout' } }); // capped at 30 s
+  bridge.setLink({ via: 'tailscale', rttMs: 40, metered: true });
+  let remote = null;
+  const b = bridge.route('POST', '/bridge/request', { app: 'demo', data: 'q', timeoutMs: 80000 }).then((v) => { remote = v; });
+  clock.advance(60000);
+  await Promise.resolve();
+  assert.equal(remote, null); // still waiting after 60 s
+  clock.advance(20000);
+  await b;
+  assert.deepEqual(remote, { status: 200, json: { ok: false, error: 'timeout' } });
+});

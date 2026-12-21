@@ -77,10 +77,12 @@ const pending = () => [...outbox.values()].filter((f) => !f.done);
 function wake() { const w = waiters; waiters = []; w.forEach((r) => r()); }
 
 // Telefon: "gönderecek bir şey var mı?" Varsa hemen, yoksa en çok POLL_HOLD ms bekleyip döner.
-async function onPoll(isGone) {
-  if (!pending().length && !ctx.cmds.pending() && !(ctx.bridgePending && ctx.bridgePending())) await new Promise((res) => { const t = setTimeout(res, POLL_HOLD); waiters.push(() => { clearTimeout(t); res(); }); });
+async function onPoll(isGone, hold = []) {
+  // `hold`: dosyalar ki telefon şimdilik almak istemiyor (mobil veride onay bekliyor); sürekli yeniden önerilmesin
+  const held = new Set(hold), avail = () => pending().filter((f) => !held.has(f.id));
+  if (!avail().length && !ctx.cmds.pending() && !(ctx.bridgePending && ctx.bridgePending())) await new Promise((res) => { const t = setTimeout(res, POLL_HOLD); waiters.push(() => { clearTimeout(t); res(); }); });
   if (isGone && isGone()) return null;
-  return { files: pending().slice(0, 20).map((f) => ({ id: f.id, name: f.name, size: f.size })), cmds: ctx.cmds.take() };
+  return { files: avail().slice(0, 20).map((f) => ({ id: f.id, name: f.name, size: f.size })), cmds: ctx.cmds.take() };
 }
 async function onGet(m) {
   const f = outbox.get(String(m.id || ''));

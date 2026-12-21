@@ -49,6 +49,10 @@ object Transfers {
                 } catch (e: Exception) { /* ad kalır */ }
                 val label = if (uris.size > 1) "(${i + 1}/${uris.size}) $name" else name
                 val id = newId()
+                if (size > 0) { // mobil veride büyük dosya: onay iste (onay gelene kadar bekler); yerel ağda hiçbir şey sorulmaz
+                    onUpdate("$label · mobil veri onayı bekleniyor", 0f)
+                    if (DataBudget.gate(ctx, id, name, size, true) != DataPolicy.Verdict.ALLOW) { failed++; onUpdate("$label · mobil veride gönderilmedi", 0f); continue }
+                }
                 try {
                     val stream = ctx.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Dosya açılamadı")
                     stream.use { s ->
