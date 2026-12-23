@@ -11,7 +11,10 @@ import android.os.Bundle
  * Çağıranın paketi sistemden (callingPackage) alınır, uygulamanın beyanı güvenilmez; imza özeti kayıtla karşılaştırılır.
  */
 class BridgeProvider : ContentProvider() {
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        context?.let { BridgeTransfers.resumeIfPending(it) }
+        return true
+    }
     override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? = null
     override fun getType(u: Uri): String? = null
     override fun insert(u: Uri, v: ContentValues?): Uri? = null
@@ -34,9 +37,10 @@ class BridgeProvider : ContentProvider() {
                 if (r != null) putBoolean("allowed", true)
                 else putBoolean("allowed", false)
                 putBoolean("pcOnline", Bridge.pcOnline())
-                // sürüm 2: bağlantının türü. via: "lan" | "tailscale" | "offline"; metered: mobil veri kotasından sayılıyor; rttMs: -1 bilinmiyor
+                // sürüm 2/3: bağlantının türü + köprü dosya aktarımı (filesend)
                 val online = Bridge.pcOnline()
-                putInt("bridgeVersion", 2)
+                putInt("bridgeVersion", 3)
+                putBoolean("filesend", true)
                 putString("via", if (online) Link.lastVia.ifEmpty { "lan" } else "offline")
                 putBoolean("metered", online && DataBudget.metered(ctx))
                 putInt("rttMs", if (online) Link.lastRttMs else -1)
@@ -64,6 +68,46 @@ class BridgeProvider : ContentProvider() {
                         if (id != null) Bundle().apply { putBoolean("ok", true); putString("id", id) } else fail("pcoffline")
                     }
                     else -> if (Bridge.reply(ctx, app, x.getString("id") ?: "", data)) Bundle().apply { putBoolean("ok", true) } else fail("pcoffline")
+                }
+            }
+            "filesend", "filestatus", "filecancel" -> {
+                val token = x.getString("token")
+                if (token.isNullOrEmpty() || Bridge.authorized(ctx, app, pkg, token) == null) return fail("denied")
+                when (method) {
+                    "filesend" -> {
+                        val uris = x.getStringArrayList("uris")
+                        val ids = x.getStringArrayList("ids")
+                        val names = x.getStringArrayList("names")
+                        val lanOnly = x.getBoolean("lanOnly", true)
+                        val folder = x.getString("folder") ?: ""
+                        val (batch, err) = BridgeTransfers.enqueue(ctx, app, uris, ids, names, lanOnly, folder)
+                        if (batch != null) Bundle().apply { putBoolean("ok", true); putString("batch", batch) }
+                        else fail(err ?: "badargs")
+                    }
+                    "filestatus" -> {
+                        val batch = x.getString("batch")
+                        if (batch.isNullOrBlank()) return fail("badargs")
+                        val st = BridgeTransfers.status(ctx, app, batch) ?: return fail("notfound")
+                        Bundle().apply {
+                            putBoolean("ok", true)
+                            putString("state", st.state)
+                            putString("reason", st.reason)
+                            putInt("total", st.total)
+                            putInt("done", st.done)
+                            putInt("skipped", st.skipped)
+                            putInt("failed", st.failed)
+                            putLong("bytesTotal", st.bytesTotal)
+                            putLong("bytesSent", st.bytesSent)
+                            putString("current", st.current)
+                            putString("lastError", st.lastError)
+                        }
+                    }
+                    else -> {
+                        val batch = x.getString("batch")
+                        if (batch.isNullOrBlank()) return fail("badargs")
+                        if (BridgeTransfers.cancel(ctx, app, batch)) Bundle().apply { putBoolean("ok", true) }
+                        else fail("notfound")
+                    }
                 }
             }
             else -> fail("unknown")

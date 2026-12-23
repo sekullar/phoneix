@@ -33,7 +33,8 @@ Chunks are 1 MB; request bodies up to 4 MB. All of it goes through the same encr
 
 | type | direction | fields | reply |
 |---|---|---|---|
-| `put` | phone → PC | `id` (hex), `name`, `size`, `seq`, `last`, `data` (base64) | `ok`. Chunks must arrive in order; the file is saved to the PC's receive folder (default `Downloads\Phoneix`) |
+| `putstat` | phone → PC | `id` (hex), `name`, `size`, `folder?` | `ok`, `have` (1 MiB-aligned bytes already on disk in `.part`), `exists` (`true` if a complete file with the same name and size already exists in the target folder) |
+| `put` | phone → PC | `id` (hex), `name`, `size`, `seq`, `last`, `data` (base64), `folder?` | `ok` (or `ok:false, error:"seq", expect:n` on chunk mismatch). Resumable from `seq = have / 1 MiB` via `.part`; moved to final name on `last` (appending ` (2)` on different-size name collision). `folder` allows `[A-Za-z0-9 _.-]` up to 40 chars (`..`/separators ignored), saving into `<saveDir>/<folder>/` |
 | `poll` | phone → PC | none | long poll (held up to 25 s): `files: [{id, name, size}]` waiting on the PC |
 | `get` | phone → PC | `id`, `seq` | `data` (base64), `last`, `size` |
 | `done` | phone → PC | `id` | `ok` |
@@ -105,7 +106,7 @@ rest are probed in parallel. Settings -> Connection can force local-only or remo
 |---|---|---|
 | phone `poll` | `data` | `{mode, usedMb, capMb, roaming}`: the phone's mobile data policy (0 smart, 1 unlimited, 2 Wi-Fi only) and today's use over the metered path |
 | phone `poll` | `hold` | ids of waiting PC files the phone does not want yet (asking its owner on mobile data); the PC leaves them out of the `files` list |
-| phone `poll` | `bv` | bridge version (2); `bridge:1` stays for older PCs |
+| phone `poll` | `bv` | bridge version (`3` in 0.8, `2` in 0.7); `bridge:1` stays for older PCs |
 | `adbwifi` cmd | `remote` | set by the PC when the phone is reached over Tailscale. The phone also treats any `adbwifi` that arrives over Tailscale as remote |
 | phone `adbport` | `remote` | sent after the owner approved: wireless debugging is on for 2 hours |
 

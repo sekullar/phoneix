@@ -144,10 +144,12 @@ test('hatalı JSON biçimli gövde, sırası bozuk/kısa parça ve yinelenen id 
   assert.deepEqual(polled.json.msgs, [{ id: 'same-phone-id', data: 'once', reply: false }]);
 });
 
-test('v2: status bildirir bağlantı türünü (lan/tailscale/offline), eski phone alanı değişmez', async () => {
+test('v2/v3: status bildirir bağlantı türünü (lan/tailscale/offline) ve saveDir, eski phone alanı değişmez', async () => {
   const { bridge, clock } = setup();
+  bridge.setSaveDir(() => 'C:\\Users\\demo\\Downloads\\Phoneix');
   let status = await bridge.route('GET', '/bridge/status');
-  assert.equal(status.json.bridgeVersion, 2);
+  assert.equal(status.json.bridgeVersion, 3);
+  assert.equal(status.json.saveDir, 'C:\\Users\\demo\\Downloads\\Phoneix');
   assert.deepEqual(status.json.link, { via: 'lan', rttMs: -1, metered: false }); // eski telefon via bildirmez: yerel sayılır
   bridge.setLink({ via: 'tailscale', rttMs: 42, metered: true });
   status = await bridge.route('GET', '/bridge/status');

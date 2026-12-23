@@ -68,3 +68,21 @@ Sürüm 1 uygulamaları değişmeden çalışır; yeni alanlar yalnızca eklenir
 - `POST /bridge/send` isteğine `ttlMs` (1 sn - 10 dk, varsayılan 2 dk): teslim edilemeyen iletinin ömrü. Uzak bağlantı kopabileceği için uzun süreli iletiler bunu artırabilir.
 - `POST /bridge/request` `timeoutMs` sınırı yerel/hotspotta 30 sn, `tailscale` yolunda 90 sn (varsayılan 30 sn).
 - **Android** ContentProvider `status` sonucu: `bridgeVersion: 2`, `via` (`lan`/`tailscale`/`offline`), `metered`, `rttMs`. Uygulama `bridgeVersion` yoksa sürüm 1 sayar.
+
+## 6) Sürüm 3 (Phoneix 0.8): köprü dosya aktarımı (`filesend`)
+Sürüm 1 ve 2 uygulamaları değişmeden çalışır; tüm yeni alanlar eklemedir. Telefon `poll`'unda `bridge:1` kalır, `bv:3` gelir.
+
+- **Masaüstü** `GET /bridge/status`: `bridgeVersion: 3` ve `saveDir` (PC'deki dosya alma klasörünün tam yolu; örn. `<saveDir>/Viola` klasörünü kütüphaneye eklemek için).
+- **Android** ContentProvider `status` sonucu: `bridgeVersion: 3`, `filesend: true`.
+- **Android** ContentProvider `app.phoneix.bridge` yeni metotlar (hepsinde `app` + kayıt sırasında verilen `token` zorunludur; geçersiz/eksikse `ok:false, error:"denied"` ve paket/imza doğrulaması yapılır). Bu akışta `ShareActivity` açılmaz; aktarım ön plan servisiyle arka planda sürer ve bitince bildirim kapanır.
+
+| method | extras | sonuç Bundle |
+|---|---|---|
+| `filesend` | `uris` (`ArrayList<String>`, `content://` adresleri; çağıran `grantUriPermission("app.phoneix", uri, FLAG_GRANT_READ_URI_PERMISSION)` vermiş olur), `ids` (`ArrayList<String>`, sabit 16 hex kimlik; `uris` ile aynı sırada), `names` (`ArrayList<String>`, görünen ad), `lanOnly` (`Boolean`, varsayılan `true`), `folder` (`String`, PC alt klasörü, örn. `Viola`) | `ok`, `batch` (String kimlik) ya da `error`: `denied`, `badargs`, `toomany` (en çok 500 dosya), `busy` (`pcoffline` dönmez; bekler) |
+| `filestatus` | `batch` | `ok`, `state` (`running`\|`waiting`\|`done`\|`error`\|`cancelled`), `reason` (`waiting` iken `lan`\|`pc`), `total`, `done` (tamamlanan + atlanan dosya sayısı), `skipped`, `failed`, `bytesTotal`, `bytesSent`, `current` (şu an giden görünen ad), `lastError` |
+| `filecancel` | `batch` | `ok` (ya da `denied`, `badargs`, `notfound`) |
+
+- **Tek etkin batch:** Bir uygulama aynı anda en çok 1 etkin (`running` veya `waiting`) batch'e sahip olabilir; etkin batch varken yeni `filesend` çağrısı `{ok:false, error:"busy"}` döner (uygulama öncekini `filecancel` ile iptal edebilir veya bitmesini bekler).
+- **Yalnızca yerel ağ (`lanOnly=true`):** Aktarım yalnızca ölçüsüz Wi-Fi veya telefonun kendi hotspot'unda (`via=lan`, `metered=false`) ilerler; Tailscale adresleri hiç denenmez ve `DataBudget.gate` (mobil veri onayı) bu akışta sorulmaz. Başka yola düşerse `waiting` (`reason:"lan"` ya da `reason:"pc"`) durumunda bekler, uygun yol gelince kaldığı parça sınırından devam eder.
+- **Kalıcılık ve kaldığı yerden devam:** Batch kuyruğu (kimlikler + URI'ler) diskte saklanır; Phoneix yeniden başlasa da sürdürülür. Yeniden başlatma sonrasında bir dosyanın URI okuma izni kalmadıysa yalnızca o dosya `failed` olur ve `lastError:"uri"` yazılır; kalan dosyalar devam eder.
+- **Kanal (`putstat` + `put`):** Telefon her dosya öncesi `{type:"putstat", id, name, size, folder}` sorar; PC `{ok:true, have, exists}` döner. `exists:true` (aynı ad + aynı boyut tam dosya var) ise telefon atlar (`skipped`). Aksi halde `have` (1 MiB parça sınırına hizalı bayt) konumundan `seq = have / 1 MiB` ile `put` parçalarını sürdürür; PC beklediği `seq` ile uyuşmayanı `{ok:false, error:"seq", expect:n}` ile reddeder ve telefon `putstat` ile yeniden hizalar. `folder` yalnızca `[A-Za-z0-9 _.-]` ve en çok 40 karakterdir (`..` veya `/`, `\` içeren değerler yok sayılır).

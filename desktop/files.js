@@ -2,14 +2,14 @@
 // telefon `poll` ile sorar, `get` ile parça parça indirir, bitince `done` der. Her şey şifreli protokolün içinden geçer (PROTOCOL.md).
 const fs = require('fs'), fsp = fs.promises, path = require('path'), crypto = require('crypto');
 
-const CHUNK = 1024 * 1024, MAX_FILES = 50, MAX_SIZE = 8 * 1024 ** 3, POLL_HOLD = 25000, KEEP_OUT = 24 * 3600 * 1000;
-let ctx;
-const incoming = new Map(); // id -> {name, tmp, size, next, bytes, t}
+const CHUNK = 1024 * 1024, MAX_FILES = 50, MAX_SIZE = 8 * 1024 ** 3, POLL_HOLD = 25000, KEEP_OUT = 24 * 3600 * 1000, KEEP_PART = 7 * 24 * 3600 * 1000;
+let ctx, sweepTimer = null;
+const incoming = new Map(); // id -> {name, folder, dir, tmp, size, next, bytes, t}
 const outbox = new Map();   // dosya id -> {id, job, name, path, size, sent, done, t}
 const jobs = new Map();     // iş id -> {id, ids:[], state, error}
 let waiters = [], recent = [];
 
-const init = (c) => { ctx = c; setInterval(sweep, 30000).unref(); };
+const init = (c) => { ctx = c; if (!sweepTimer) { sweepTimer = setInterval(sweep, 30000); sweepTimer.unref(); } };
 const dir = () => ctx.getDir();
 const rid = () => crypto.randomBytes(8).toString('hex');
 const safeName = (n) => {
@@ -17,6 +17,24 @@ const safeName = (n) => {
   if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(s)) s = '_' + s;
   return s || 'dosya';
 };
+const safeFolder = (f) => {
+  if (typeof f !== 'string') return '';
+  if (/[\\/]/.test(f) || f.includes('..')) return '';
+  const s = f.replace(/[^A-Za-z0-9 _.-]/g, '').replace(/^[ .]+|[ .]+$/g, '').slice(0, 40).replace(/[ .]+$/g, '');
+  if (!s || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(s)) return '';
+  return s;
+};
+const targetDir = (folder) => {
+  const sf = safeFolder(folder);
+  return sf ? path.join(dir(), sf) : dir();
+};
+function alignedHave(partSize, fileSize) {
+  if (!Number.isFinite(partSize) || partSize <= 0) return 0;
+  if (fileSize === 0) return 0;
+  let have = Math.floor(partSize / CHUNK) * CHUNK;
+  if (Number.isFinite(fileSize) && fileSize > 0 && have >= fileSize) have = Math.floor((fileSize - 1) / CHUNK) * CHUNK;
+  return Math.max(0, have);
+}
 async function uniqueIn(d, name) {
   const ext = path.extname(name), base = path.basename(name, ext);
   for (let i = 1; ; i++) {
@@ -24,34 +42,84 @@ async function uniqueIn(d, name) {
     try { await fsp.access(path.join(d, cand)); } catch { return cand; }
   }
 }
-function note(rec) { recent = [rec, ...recent.filter((r) => r.id !== rec.id)].slice(0, 8); ctx.changed(); }
+function note(rec) { recent = [rec, ...recent.filter((r) => r.id !== rec.id)].slice(0, 8); ctx.changed && ctx.changed(); }
 
 // ---------- telefon -> bilgisayar ----------
+async function onPutStat(m) {
+  const id = String(m.id || '');
+  if (!/^[0-9a-f]{8,32}$/.test(id)) return { ok: false, error: 'bad' };
+  const size = Number.isFinite(m.size) && m.size >= 0 ? Math.trunc(m.size) : -1;
+  if (size < 0) return { ok: false, error: 'bad' };
+  if (size > MAX_SIZE) return { ok: false, error: 'big' };
+  const folder = safeFolder(m.folder);
+  const d = folder ? path.join(dir(), folder) : dir();
+  const name = safeName(m.name);
+  const tmp = path.join(d, `.phoneix-${id}.part`);
+  try {
+    const st = await fsp.stat(path.join(d, name));
+    if (st.isFile() && st.size === size) {
+      incoming.delete(id);
+      fsp.unlink(tmp).catch(() => {});
+      return { ok: true, have: 0, exists: true };
+    }
+  } catch {}
+  let have = 0;
+  try {
+    const st = await fsp.stat(tmp);
+    if (st.isFile()) {
+      have = alignedHave(st.size, size);
+      if (st.size !== have) await fsp.truncate(tmp, have).catch(() => {});
+    }
+  } catch {}
+  const e = incoming.get(id);
+  if (e) {
+    if (e.tmp === tmp) { e.bytes = have; e.next = have / CHUNK; e.t = Date.now(); }
+    else incoming.delete(id);
+  }
+  return { ok: true, have, exists: false };
+}
+
 async function onPut(m) {
   const id = String(m.id || '');
   if (!/^[0-9a-f]{8,32}$/.test(id) || !Number.isInteger(m.seq) || m.seq < 0 || typeof m.data !== 'string') return { ok: false, error: 'bad' };
   let e = incoming.get(id);
   if (!e) {
-    if (m.seq !== 0 || incoming.size >= 8) return { ok: false, error: 'bad' };
-    const size = Number.isFinite(m.size) && m.size >= 0 ? m.size : 0;
+    const size = Number.isFinite(m.size) && m.size >= 0 ? Math.trunc(m.size) : 0;
     if (size > MAX_SIZE) return { ok: false, error: 'big' };
-    const d = dir(); await fsp.mkdir(d, { recursive: true });
-    e = { name: safeName(m.name), tmp: path.join(d, `.phoneix-${id}.part`), size, next: 0, bytes: 0, t: Date.now() };
-    await fsp.writeFile(e.tmp, '');
+    const folder = safeFolder(m.folder);
+    const d = folder ? path.join(dir(), folder) : dir();
+    const tmp = path.join(d, `.phoneix-${id}.part`);
+    let diskSize = -1;
+    try { const st = await fsp.stat(tmp); if (st.isFile()) diskSize = st.size; } catch {}
+    const have = diskSize >= 0 ? alignedHave(diskSize, size) : 0;
+    const expect = have / CHUNK;
+    if (m.seq !== expect) return { ok: false, error: 'seq', expect };
+    if (incoming.size >= 8) {
+      let oldestId = null, oldestT = Infinity;
+      for (const [k, v] of incoming) if (v.t < oldestT) { oldestT = v.t; oldestId = k; }
+      if (oldestId && Date.now() - oldestT > 30000) incoming.delete(oldestId);
+      else return { ok: false, error: 'bad' };
+    }
+    await fsp.mkdir(d, { recursive: true });
+    if (have === 0) await fsp.writeFile(tmp, '');
+    else if (diskSize !== have) await fsp.truncate(tmp, have);
+    e = { name: safeName(m.name), folder, dir: d, tmp, size, next: expect, bytes: have, t: Date.now() };
     incoming.set(id, e);
   }
-  if (m.seq !== e.next) return { ok: false, error: 'order' };
+  if (m.seq !== e.next) return { ok: false, error: 'seq', expect: e.next };
   const buf = Buffer.from(m.data, 'base64');
-  e.bytes += buf.length;
-  if (e.bytes > MAX_SIZE || (e.size && e.bytes > e.size + CHUNK)) { drop(id); return { ok: false, error: 'big' }; }
+  if (e.bytes + buf.length > MAX_SIZE || (e.size && e.bytes + buf.length > e.size + CHUNK)) { drop(id); return { ok: false, error: 'big' }; }
   await fsp.appendFile(e.tmp, buf);
+  e.bytes += buf.length;
   e.next++; e.t = Date.now();
-  if (!m.last) { note({ id, dir: 'in', name: e.name, size: e.size, done: e.bytes, state: 'active', t: Date.now() }); return { ok: true }; }
+  const display = e.folder ? `${e.folder}/${e.name}` : e.name;
+  if (!m.last) { note({ id, dir: 'in', name: display, size: e.size, done: e.bytes, state: 'active', t: Date.now() }); return { ok: true }; }
   incoming.delete(id);
-  const d = dir(), final = await uniqueIn(d, e.name);
-  await fsp.rename(e.tmp, path.join(d, final));
-  note({ id, dir: 'in', name: final, size: e.bytes, done: e.bytes, state: 'done', t: Date.now() });
-  ctx.arrived(final, e.bytes);
+  const final = await uniqueIn(e.dir, e.name);
+  await fsp.rename(e.tmp, path.join(e.dir, final));
+  const finalDisplay = e.folder ? `${e.folder}/${final}` : final;
+  note({ id, dir: 'in', name: finalDisplay, size: e.bytes, done: e.bytes, state: 'done', t: Date.now() });
+  ctx.arrived && ctx.arrived(finalDisplay, e.bytes, e.folder);
   return { ok: true };
 }
 function drop(id) { const e = incoming.get(id); if (e) { incoming.delete(id); fsp.unlink(e.tmp).catch(() => {}); } }
@@ -122,14 +190,36 @@ function jobStatus(id) {
 }
 function sweep() {
   const n = Date.now();
-  for (const [id, e] of incoming) if (n - e.t > 120000) drop(id);
+  // Bellekteki pasif girişleri çıkar ama .part dosyasını diskte tut (sonradan putstat ile devam edilebilsin)
+  for (const [id, e] of incoming) if (n - e.t > 120000) incoming.delete(id);
   for (const [id, f] of outbox) if (n - f.t > KEEP_OUT) outbox.delete(id);
   for (const [id, j] of jobs) if (!j.ids.some((i) => outbox.has(i))) jobs.delete(id);
+  sweepOldParts(n).catch(() => {});
+}
+async function sweepOldParts(now) {
+  if (!ctx || !ctx.getDir) return;
+  const root = dir();
+  const scan = async (d, depth) => {
+    let ents = [];
+    try { ents = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory() && depth === 0) await scan(p, 1);
+      else if (ent.isFile() && /^\.phoneix-[0-9a-f]{8,32}\.part$/.test(ent.name)) {
+        try {
+          const st = await fsp.stat(p);
+          if (now - st.mtimeMs > KEEP_PART) await fsp.unlink(p);
+        } catch {}
+      }
+    }
+  };
+  await scan(root, 0);
 }
 // Eşleştirme kaldırılınca bekleyen her şey düşer
-function reset() { for (const id of [...incoming.keys()]) drop(id); outbox.clear(); jobs.clear(); recent = []; wake(); ctx.changed(); }
+function reset() { for (const id of [...incoming.keys()]) drop(id); outbox.clear(); jobs.clear(); recent = []; wake(); ctx && ctx.changed && ctx.changed(); }
 
 module.exports = {
-  init, onPut, onPoll, onGet, onDone, enqueue, jobStatus, reset, wake,
+  init, onPut, onPutStat, onPoll, onGet, onDone, enqueue, jobStatus, reset, wake,
+  safeFolder, safeName, targetDir, alignedHave, CHUNK,
   list: () => recent, pendingCount: () => pending().length
 };

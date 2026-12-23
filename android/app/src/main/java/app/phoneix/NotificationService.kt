@@ -22,6 +22,7 @@ class NotificationService : NotificationListenerService() {
 
     // Bilgisayardan telefona dosya: bu servis sistem tarafından canlı tutulduğu için "bekleyen dosya var mı" sorusu da burada sorulur.
     override fun onListenerConnected() {
+        BridgeTransfers.resumeIfPending(this)
         if (polling) return
         polling = true
         Thread { pollLoop() }.apply { isDaemon = true }.start()
@@ -71,6 +72,7 @@ class NotificationService : NotificationListenerService() {
             }
             fails = 0; failSince = 0L
             Bridge.lastPollOk = System.currentTimeMillis()
+            BridgeTransfers.onPcOnline()
             if (alerted) { alerted = false; pcNotice(true) }
             r.host?.let { store.remember(it); store.learn(listOf(it), r.reply?.optInt("p", store.port) ?: store.port, r.reply?.optJSONArray("h"), r.reply?.optJSONArray("ts"), r.reply?.optString("dns")?.takeIf { d -> d.isNotBlank() }) }
             val cmds =r.reply?.optJSONArray("cmds")

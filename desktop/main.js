@@ -125,6 +125,8 @@ async function onMessage(m, first, gone) {
     const text = typeof m.text === 'string' ? m.text.slice(0, 200000) : '';
     log('clip alındı', text.length, 'karakter', crypto.createHash('sha1').update(text).digest('hex').slice(0, 6));
     if (text && text !== lastClip) { lastClip = text; clipboard.writeText(text); note('clip', 'Telefondan panoya kopyalandı (' + text.length + ' karakter)'); }
+  } else if (m.type === 'putstat') {
+    return files.onPutStat(m);
   } else if (m.type === 'put') {
     return files.onPut(m);
   } else if (m.type === 'poll') {
@@ -612,6 +614,7 @@ app.whenReady().then(() => {
   if (!gotLock) return;
   load();
   bridge.setPhoneState(!!store.key);
+  bridge.setSaveDir(saveDir);
   refreshPcBat(); setInterval(refreshPcBat, 60000);
   remote.onWake(files.wake);
   bridge.onWake(files.wake);
@@ -628,7 +631,14 @@ app.whenReady().then(() => {
     mirrorToggle: () => { mirror.status().then((s) => (s.running ? stopMirror() : startMirror())); }
   });
   mirror.init({ userData: () => app.getPath('userData'), phoneIp: () => (viaRemote() ? server.status().lastIp : phone.ip || server.status().lastIp), remote: viaRemote, phoneName: () => store.name, layout: (sz) => { if (sz && (!store.mirrorSize || store.mirrorSize.w !== sz.w || store.mirrorSize.h !== sz.h)) { store.mirrorSize = sz; save(); } return frame.layout(sz); }, up: (t) => frame.attach(t), down: (final) => { if (final) frame.close(); else frame.detach('reconnecting'); }, cmd: (c) => remote.push(c.type === 'adbwifi' && viaRemote() ? { ...c, remote: true } : c), caps: () => ({ portsAt: phone.portsT || 0, secure: phone.secure && Date.now() - phone.t < 120000, ports: phone.adbwifi && Date.now() - (phone.portsT || 0) < 120000 ? phone.ports || [] : [] }), changed: push });
-  files.init({ cmds: remote, bridgePending: bridge.pending, getDir: saveDir, changed: push, arrived: (name, size) => { note('file-in', 'Dosya geldi: ' + name); forward({ title: 'Telefondan dosya', text: name, icon: '📥' }); } });
+  let lastFolderNotif = 0;
+  files.init({ cmds: remote, bridgePending: bridge.pending, getDir: saveDir, changed: push, arrived: (name, size, folder) => {
+    note('file-in', 'Dosya geldi: ' + name);
+    if (!folder || Date.now() - lastFolderNotif > 15000) {
+      if (folder) lastFolderNotif = Date.now();
+      forward({ title: folder ? `Telefondan dosya (${folder})` : 'Telefondan dosya', text: name, icon: '📥' });
+    }
+  } });
   startApi();
   server.init({ getKey: () => unseal(store.key), setKey: (k) => { store.key = seal(k); save(); push(); syncLink(); }, onMessage, log, changed: push, remoteOn: () => !!store.remoteOn, verifyPeer: verifyRemote });
   callui.init({ onAction: (a) => { if (a === 'reject') call.rejected = true; remote.push({ type: 'call', action: a }); } });

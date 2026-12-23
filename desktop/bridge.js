@@ -10,13 +10,14 @@ const MESSAGE_TTL = 2 * 60 * 1000;
 const REQUEST_TTL = 30 * 1000;
 const REMOTE_REQUEST_TTL = 90 * 1000; // over Tailscale a request may wait longer
 const MAX_MESSAGE_TTL = 10 * 60 * 1000; // `ttlMs` of /bridge/send, for links that drop for a while
-const BRIDGE_VERSION = 2;
+const BRIDGE_VERSION = 3;
 
 function createBridge(options = {}) {
   const now = options.now || Date.now;
   const schedule = options.setTimeout || setTimeout;
   const unschedule = options.clearTimeout || clearTimeout;
   const makeId = options.makeId || (() => crypto.randomBytes(12).toString('hex'));
+  let getSaveDir = typeof options.getSaveDir === 'function' ? options.getSaveDir : () => '';
   const apps = new Map();
   const outbound = new Map();
   const permissions = new Map();
@@ -224,7 +225,9 @@ function createBridge(options = {}) {
       const state = {};
       for (const [app, entry] of apps) state[app] = { allowed: entry.allowed };
       // link: how the phone is reached right now (v2). via: lan | tailscale | offline; metered: counts against the phone's mobile data
-      return ok(200, { ok: true, bridgeVersion: BRIDGE_VERSION, phone: { paired, online: isOnline(), bridge: phoneBridge }, link: { via: isOnline() ? (link.via || 'lan') : 'offline', rttMs: isOnline() ? link.rttMs : -1, metered: isOnline() && link.metered }, apps: state });
+      // saveDir: PC'deki dosya alma klasörünün tam yolu (v3)
+      const saveDir = (() => { try { return String(getSaveDir() || ''); } catch { return ''; } })();
+      return ok(200, { ok: true, bridgeVersion: BRIDGE_VERSION, saveDir, phone: { paired, online: isOnline(), bridge: phoneBridge }, link: { via: isOnline() ? (link.via || 'lan') : 'offline', rttMs: isOnline() ? link.rttMs : -1, metered: isOnline() && link.metered }, apps: state });
     }
     if (method === 'POST' && routePath === '/bridge/register') {
       if (!validApp(body.app) || typeof body.name !== 'string' || !body.name.trim() || body.name.length > 80) return error(400, 'bad');
@@ -298,6 +301,7 @@ function createBridge(options = {}) {
     onWake(fn) { wakeFn = typeof fn === 'function' ? fn : () => {}; },
     reset,
     setLink(l) { link = { via: l && l.via === 'tailscale' ? 'tailscale' : l && l.via === 'lan' ? 'lan' : '', rttMs: l && Number.isInteger(l.rttMs) ? l.rttMs : -1, metered: !!(l && l.metered) }; },
+    setSaveDir(fn) { getSaveDir = typeof fn === 'function' ? fn : () => String(fn || ''); },
     setPhoneState(value) { paired = !!value; if (!paired) { onlineAt = 0; phoneBridge = false; permissions.clear(); } },
   };
 }
